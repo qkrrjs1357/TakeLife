@@ -9,7 +9,7 @@ import ImageIO
 enum TimelapseEngine {
 
     private static let nameRegex = try! NSRegularExpression(
-        pattern: "^(\\d{8})_\\d{6}(_\\d+)?\\.jpe?g$", options: [.caseInsensitive])
+        pattern: "^(?:takelife_)?(\\d{8})_\\d{6}(_\\d+)?\\.jpe?g$", options: [.caseInsensitive])
 
     /// "20261205_103000.jpg" → "20261205"
     static func dayOf(_ name: String) -> String? {
@@ -250,7 +250,7 @@ final class TimelapseManager: ObservableObject {
         }
         let firstDay = TimelapseEngine.dayOf(frames.first!.lastPathComponent) ?? "timelapse"
         let lastDay = TimelapseEngine.dayOf(frames.last!.lastPathComponent) ?? firstDay
-        let name = firstDay == lastDay ? "\(firstDay)_timelapse.mp4" : "\(firstDay)-\(lastDay)_timelapse.mp4"
+        let name = FileOps.prefix + (firstDay == lastDay ? "\(firstDay)_timelapse.mp4" : "\(firstDay)-\(lastDay)_timelapse.mp4")
         let output = FileOps.uniqueDestination(dir: URL(fileURLWithPath: dir, isDirectory: true), name: name)
 
         status = "만드는 중… (\(frames.count)장)"
