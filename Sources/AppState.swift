@@ -41,6 +41,45 @@ final class AppState: ObservableObject {
     @Published var isRunning = false
     @Published var isShooting = false
     @Published var isMoving = false
+    @Published var isRenaming = false
+
+    /// 파일 이름 앞에 붙일 문구 (예: takelife → takelife_20261205_134500.jpg)
+    @Published var prefixWord: String = UserDefaults.standard.string(forKey: FileOps.prefixKey) ?? "takelife" {
+        didSet {
+            let clean = prefixWord.filter { !"/:\\".contains($0) }
+            if clean != prefixWord { prefixWord = clean }
+            UserDefaults.standard.set(prefixWord, forKey: FileOps.prefixKey)
+        }
+    }
+
+    var fullPrefix: String {
+        let w = prefixWord.trimmingCharacters(in: .whitespaces)
+        return w.isEmpty ? "" : w + "_"
+    }
+
+    /// 저장 폴더 + 이동 폴더의 기존 파일 이름을 지금 문구로 바꾸기
+    func renameExisting() async {
+        guard !isRenaming else { return }
+        isRenaming = true
+        defer { isRenaming = false }
+        let dirs = [outputDir, moveDir]
+        let p = fullPrefix
+        let results = await Task.detached(priority: .utility) {
+            dirs.map { FileOps.renamePrefix(in: $0, to: p) }
+        }.value
+        let ok = results.reduce(0) { $0 + $1.renamed }
+        let bad = results.reduce(0) { $0 + $1.failed }
+        var msg = "기존 파일 이름 변경: \(ok)개 → \(p.isEmpty ? "(문구 없음)" : p)…"
+        if bad > 0 { msg += ", 실패 \(bad)개" }
+        log(msg)
+        if let path = lastImagePath, !FileManager.default.fileExists(atPath: path) {
+            let name = (path as NSString).lastPathComponent
+            if let parts = FileOps.splitCapture(name) {
+                let newPath = (outputDir as NSString).appendingPathComponent(p + parts.core)
+                lastImagePath = FileManager.default.fileExists(atPath: newPath) ? newPath : nil
+            }
+        }
+    }
     @Published var nextShotDate: Date?
     @Published var shotCount = 0
     @Published var folderBytes: Int64 = 0
