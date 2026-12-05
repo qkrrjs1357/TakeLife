@@ -192,6 +192,10 @@ final class TimelapseManager: ObservableObject {
     }
     @Published var maxWidth: Int { didSet { d.set(maxWidth, forKey: "tl.maxWidth") } }
     @Published var autoDaily: Bool { didSet { d.set(autoDaily, forKey: "tl.autoDaily") } }
+    /// 자정에 어제 영상을 만든 뒤 지난 사진·영상을 이동 폴더로 옮기기
+    @Published var moveAfterDaily: Bool { didSet { d.set(moveAfterDaily, forKey: "tl.moveAfterDaily") } }
+    /// true: 어제 것은 남기고 그 전 것만 / false: 오늘 것만 남기고 전부
+    @Published var keepYesterday: Bool { didSet { d.set(keepYesterday, forKey: "tl.keepYesterday") } }
 
     @Published var days: [DayInfo] = []
     @Published var selectedDay = ""          // "" = 전체
@@ -211,6 +215,8 @@ final class TimelapseManager: ObservableObject {
         videoName = d.string(forKey: "tl.videoName") ?? "TL_Time-lapse"
         maxWidth = d.integer(forKey: "tl.maxWidth")
         autoDaily = d.bool(forKey: "tl.autoDaily")
+        moveAfterDaily = d.bool(forKey: "tl.moveAfterDaily")
+        keepYesterday = d.object(forKey: "tl.keepYesterday") as? Bool ?? true
     }
 
     var sourceDir: String {
@@ -240,14 +246,14 @@ final class TimelapseManager: ObservableObject {
     func make() {
         guard !isMaking else { return }
         let day = selectedDay.isEmpty ? nil : selectedDay
-        task = Task { await self.run(day: day, dir: self.sourceDir, auto: false) }
+        task = Task { _ = await self.run(day: day, dir: self.sourceDir, auto: false) }
     }
 
     func cancel() {
         task?.cancel()
     }
 
-    private func run(day: String?, dir: String, auto: Bool) async {
+    private func run(day: String?, dir: String, auto: Bool) async -> Bool {
         isMaking = true
         progress = 0
         defer { isMaking = false }
@@ -255,7 +261,7 @@ final class TimelapseManager: ObservableObject {
         let frames = await Task.detached(priority: .utility) { TimelapseEngine.frames(in: dir, day: day) }.value
         guard !frames.isEmpty else {
             status = "사진이 없습니다."
-            return
+            return false
         }
         let stamp = FileOps.splitCapture(frames.first!.lastPathComponent).map { String($0.core.prefix(15)) } ?? "timelapse"
         let base = videoName.trimmingCharacters(in: .whitespaces)
@@ -266,6 +272,7 @@ final class TimelapseManager: ObservableObject {
         AppState.shared.log("\(auto ? "자동 " : "")타임랩스 만들기 시작: \(frames.count)장")
         let fps = self.fps, maxWidth = self.maxWidth
         let start = Date()
+        var succeeded = false
         do {
             let work = Task.detached(priority: .userInitiated) {
                 try await TimelapseEngine.make(frames: frames, output: output, fps: fps, maxWidth: maxWidth) { done, total in
@@ -282,6 +289,7 @@ final class TimelapseManager: ObservableObject {
             let took = Int(Date().timeIntervalSince(start))
             status = "완료: \(output.lastPathComponent) (\(took)초 걸림)"
             AppState.shared.log("타임랩스 저장: \(output.lastPathComponent)")
+            succeeded = true
         } catch is CancellationError {
             status = "취소했습니다."
         } catch {
@@ -289,6 +297,7 @@ final class TimelapseManager: ObservableObject {
             AppState.shared.log("타임랩스 실패: \(error.localizedDescription)")
         }
         await refreshDays()
+        return succeeded
     }
 
     /// 매일 자동으로 전날 영상 만들기 (10분마다 확인)
@@ -300,15 +309,20 @@ final class TimelapseManager: ObservableObject {
                     let f = DateFormatter()
                     f.locale = Locale(identifier: "en_US_POSIX")
                     f.dateFormat = "yyyyMMdd"
+                    let today = f.string(from: Date())
                     let yesterday = f.string(from: Date().addingTimeInterval(-86400))
                     if self.d.string(forKey: "tl.lastAutoDay") != yesterday {
                         self.d.set(yesterday, forKey: "tl.lastAutoDay")
                         let dir = AppState.shared.outputDir
                         let has = !(await Task.detached { TimelapseEngine.frames(in: dir, day: yesterday) }.value).isEmpty
-                        if has { await self.run(day: yesterday, dir: dir, auto: true) }
+                        var ok = true
+                        if has { ok = await self.run(day: yesterday, dir: dir, auto: true) }
+                        if ok && self.moveAfterDaily {
+                            await AppState.shared.moveNow(auto: true, before: self.keepYesterday ? yesterday : today)
+                        }
                     }
                 }
-                try? await Task.sleep(nanoseconds: 600_000_000_000)
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }
     }
@@ -387,7 +401,19 @@ struct TimelapseView: View {
                 }
                 Text("\(tl.selectedCount)장 → 약 \(tl.durationText) 영상 (HEVC mp4, 사진과 같은 폴더에 저장)")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("매일 자동으로 어제 영상 만들기 (저장 폴더 기준)", isOn: $tl.autoDaily)
+                Toggle("매일 0시에 어제 영상 자동으로 만들기 (저장 폴더 기준)", isOn: $tl.autoDaily)
+                Toggle("만든 뒤 지난 사진·영상을 이동 폴더로 옮기기", isOn: $tl.moveAfterDaily)
+                    .disabled(!tl.autoDaily)
+                if tl.autoDaily && tl.moveAfterDaily {
+                    Picker("옮길 범위", selection: $tl.keepYesterday) {
+                        Text("어제 것은 남기고 그 전 것만").tag(true)
+                        Text("어제 것까지 전부 (오늘 것만 남김)").tag(false)
+                    }
+                    Text(tl.keepYesterday
+                         ? "예: 12/06 0시 → 12/05 영상 만들고, 12/04까지의 사진·영상 이동"
+                         : "예: 12/06 0시 → 12/05 영상 만들고, 12/05까지의 사진·영상 이동")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Section {
