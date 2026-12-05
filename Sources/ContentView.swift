@@ -2,322 +2,412 @@ import SwiftUI
 import AppKit
 import AVFoundation
 
+// MARK: - 메인 창 (가로 2단)
+
 struct ContentView: View {
     @EnvironmentObject var state: AppState
-    @EnvironmentObject var updater: Updater
-    @State private var cameras: [CameraInfo] = []
 
+    var body: some View {
+        VStack(spacing: 0) {
+            StatusBar()
+            if !state.screenPermission || state.cameraStatus != .authorized {
+                PermissionBanner()
+            }
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                Form {
+                    Section("촬영 간격") { IntervalEditor() }
+                    Section("저장 폴더") {
+                        FolderRow(path: $state.outputDir, defaultPath: AppState.defaultOutputDir)
+                    }
+                    Section("이동하기") { MoveSection() }
+                }
+                .formStyle(.grouped)
+                .frame(width: 440)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    PreviewBox()
+                    LogBox()
+                }
+                .padding(14)
+                .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 800, minHeight: 500)
+        .onAppear {
+            state.refreshPermissions()
+            state.refreshFolderSize()
+        }
+    }
+}
+
+// MARK: 상단 상태 줄
+
+private struct StatusBar: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(state.isRunning ? Color.green : Color.secondary)
+                .frame(width: 10, height: 10)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(state.isRunning ? "촬영 중 · \(state.intervalText)마다" : "정지됨")
+                    .font(.headline)
+                Group {
+                    if state.isShooting {
+                        Text("촬영하는 중…")
+                    } else if state.isRunning, let next = state.nextShotDate {
+                        Text("다음 촬영 ") + Text(next, style: .time)
+                    } else {
+                        Text(" ")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Label(state.folderSizeText, systemImage: "internaldrive")
+                .help("저장 폴더 용량")
+            Text("\(state.shotCount)장").foregroundStyle(.secondary)
+                .help("이번 실행에서 찍은 장수")
+            Button("지금 찍기") { state.shootNow() }
+                .disabled(state.isShooting)
+            Button(state.isRunning ? "정지" : "시작") { state.toggle() }
+                .buttonStyle(.borderedProminent)
+                .tint(state.isRunning ? .red : .accentColor)
+            SettingsButton()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
+
+struct SettingsButton: View {
+    var body: some View {
+        Button {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        } label: {
+            Image(systemName: "gearshape")
+        }
+        .help("설정 (웹캠, 옵션, 업데이트)")
+    }
+}
+
+// MARK: 권한 경고
+
+private struct PermissionBanner: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            if !state.screenPermission {
+                Text("화면 기록 권한 필요")
+                Button("설정 열기") { openPrivacy("Privacy_ScreenCapture") }
+                Button("허용 후 앱 재시작") { state.relaunch() }
+            }
+            if state.cameraStatus != .authorized {
+                Text("카메라 권한 필요")
+                if state.cameraStatus == .notDetermined {
+                    Button("요청") { Task { await state.requestCameraPermission() } }
+                } else {
+                    Button("설정 열기") { openPrivacy("Privacy_Camera") }
+                }
+            }
+            Spacer()
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
+    }
+}
+
+// MARK: 촬영 간격
+
+private struct IntervalEditor: View {
+    @EnvironmentObject var state: AppState
     private let presets: [(String, Int)] = [
         ("10초", 10), ("30초", 30), ("1분", 60), ("5분", 300), ("10분", 600), ("30분", 1800), ("1시간", 3600)
     ]
 
     var body: some View {
-        Form {
-            Section { statusHeader }
-
-            Section("권한") { permissionRows }
-
-            Section("촬영 간격") { intervalEditor }
-
-            Section("저장 폴더") {
-                folderRow(path: $state.outputDir, defaultPath: AppState.defaultOutputDir)
-            }
-
-            Section("이동하기") { moveSection }
-
-            Section("웹캠") { webcamSection }
-
-            Section("옵션") {
-                Toggle("화면 잠금 중에는 촬영 건너뛰기", isOn: $state.skipWhenLocked)
-                Toggle("앱을 열면 바로 촬영 시작", isOn: $state.autoStart)
-                Toggle("로그인 시 자동 실행", isOn: Binding(
-                    get: { state.launchAtLogin },
-                    set: { state.setLaunchAtLogin($0) }))
-                Text("창을 닫아도 메뉴 막대(📷 아이콘)에서 계속 촬영합니다.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section("최근 촬영") { previewSection }
-
-            Section("기록") { logView }
-
-            Section("업데이트") { updateSection }
-        }
-        .formStyle(.grouped)
-        .frame(minWidth: 520, minHeight: 560)
-        .onAppear {
-            cameras = WebcamGrabber.cameraList()
-            state.refreshPermissions()
-            state.refreshFolderSize()
-        }
-    }
-
-    // MARK: 상태
-
-    private var statusHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(state.isRunning ? Color.green : Color.secondary)
-                    .frame(width: 10, height: 10)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(state.isRunning ? "촬영 중 · \(state.intervalText)마다" : "정지됨")
-                        .font(.headline)
-                    if state.isShooting {
-                        Text("촬영하는 중…").font(.caption).foregroundStyle(.secondary)
-                    } else if state.isRunning, let next = state.nextShotDate {
-                        (Text("다음 촬영 ") + Text(next, style: .time))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+        HStack(spacing: 14) {
+            NumberField(unit: "시간", value: $state.hours, range: 0...999)
+            NumberField(unit: "분", value: $state.minutes, range: 0...59)
+            NumberField(unit: "초", value: $state.seconds, range: 0...59)
+            Spacer()
+            Menu("빠른 선택") {
+                ForEach(presets, id: \.1) { p in
+                    Button(p.0) { state.setInterval(p.1) }
                 }
-                Spacer()
-                Button("지금 찍기") { state.shootNow() }
-                    .disabled(state.isShooting)
-                Button(state.isRunning ? "정지" : "시작") { state.toggle() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(state.isRunning ? .red : .accentColor)
             }
-            HStack {
-                Label("저장 폴더 용량 \(state.folderSizeText)", systemImage: "internaldrive")
-                Spacer()
-                Text("이번 실행에서 \(state.shotCount)장")
-                    .foregroundStyle(.secondary)
-            }
-            .font(.callout)
+            .fixedSize()
         }
     }
+}
 
-    // MARK: 권한
+private struct NumberField: View {
+    let unit: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
 
-    @ViewBuilder
-    private var permissionRows: some View {
-        HStack {
-            permissionLabel("화면 기록", ok: state.screenPermission)
-            Spacer()
-            if !state.screenPermission {
-                Button("권한 요청") { state.requestScreenPermission() }
-                Button("설정 열기") { openPrivacy("Privacy_ScreenCapture") }
-                Button("앱 재시작") { state.relaunch() }
-            }
-        }
-        HStack {
-            permissionLabel("카메라", ok: state.cameraStatus == .authorized)
-            Spacer()
-            if state.cameraStatus != .authorized {
-                if state.cameraStatus == .notDetermined {
-                    Button("권한 요청") { Task { await state.requestCameraPermission() } }
-                }
-                Button("설정 열기") { openPrivacy("Privacy_Camera") }
-            }
-        }
-        if !state.screenPermission {
-            Text("화면 기록 권한은 허용한 뒤 앱을 다시 시작해야 적용됩니다.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func permissionLabel(_ title: String, ok: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(ok ? Color.green : Color.orange)
-            Text(title)
-            Text(ok ? "허용됨" : "필요").foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: 간격
-
-    @ViewBuilder
-    private var intervalEditor: some View {
-        HStack(spacing: 16) {
-            numberField("시간", value: $state.hours, range: 0...999)
-            numberField("분", value: $state.minutes, range: 0...59)
-            numberField("초", value: $state.seconds, range: 0...59)
-            Spacer()
-        }
-        HStack(spacing: 6) {
-            ForEach(presets, id: \.1) { p in
-                Button(p.0) { state.setInterval(p.1) }
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        Text("→ \(state.intervalText)마다 촬영 (최소 5초)")
-            .font(.caption).foregroundStyle(.secondary)
-    }
-
-    private func numberField(_ unit: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
-        HStack(spacing: 4) {
-            TextField("", value: value, format: .number)
+    var body: some View {
+        HStack(spacing: 3) {
+            TextField("", value: $value, format: .number)
                 .labelsHidden()
                 .multilineTextAlignment(.trailing)
-                .frame(width: 52)
-            Stepper("", value: value, in: range)
-                .labelsHidden()
+                .frame(width: 44)
+            Stepper("", value: $value, in: range).labelsHidden()
             Text(unit)
         }
     }
+}
 
-    // MARK: 폴더
+// MARK: 폴더 한 줄
 
-    private func folderRow(path: Binding<String>, defaultPath: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(path.wrappedValue)
-                .font(.system(.body, design: .monospaced))
+struct FolderRow: View {
+    @Binding var path: String
+    let defaultPath: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "folder").foregroundStyle(.secondary)
+            Text(displayPath)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .textSelection(.enabled)
-            HStack {
-                Button("폴더 선택…") {
-                    if let p = pickFolder(startAt: path.wrappedValue) { path.wrappedValue = p }
-                }
-                Button("Finder에서 열기") { openInFinder(path.wrappedValue) }
-                if path.wrappedValue != defaultPath {
-                    Button("기본값으로") { path.wrappedValue = defaultPath }
-                }
+                .help(path)
+            Spacer(minLength: 4)
+            if path != defaultPath {
+                Button {
+                    path = defaultPath
+                } label: { Image(systemName: "arrow.uturn.backward") }
+                .help("기본 폴더로 되돌리기")
             }
+            Button("변경…") {
+                if let p = pickFolder(startAt: path) { path = p }
+            }
+            Button {
+                openInFinder(path)
+            } label: { Image(systemName: "arrow.up.forward.app") }
+            .help("Finder에서 열기")
         }
     }
 
-    @ViewBuilder
-    private var moveSection: some View {
-        Text("이동할 위치").font(.caption).foregroundStyle(.secondary)
-        folderRow(path: $state.moveDir, defaultPath: AppState.defaultMoveDir)
+    private var displayPath: String {
+        let home = NSHomeDirectory()
+        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
+}
+
+// MARK: 이동하기
+
+private struct MoveSection: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        FolderRow(path: $state.moveDir, defaultPath: AppState.defaultMoveDir)
         HStack {
             Button {
                 Task { await state.moveNow() }
             } label: {
-                Label("이동하기", systemImage: "arrow.right.circle.fill")
+                Label("지금 이동하기", systemImage: "arrow.right.circle.fill")
             }
             .buttonStyle(.borderedProminent)
             .disabled(state.isMoving)
             if state.isMoving { ProgressView().controlSize(.small) }
             Spacer()
+            Text("촬영 이미지를 전부 위 폴더로 옮김")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        Text("저장 폴더에 있는 촬영 이미지(숫자로 시작하는 .jpg 등)를 전부 이동 위치로 옮깁니다.")
-            .font(.caption).foregroundStyle(.secondary)
-        Toggle("저장 폴더 용량이 넘으면 자동으로 이동", isOn: $state.autoMoveEnabled)
-        if state.autoMoveEnabled {
+        HStack(spacing: 4) {
+            Text("저장 폴더가")
+            TextField("", value: $state.autoMoveGB, format: .number)
+                .labelsHidden()
+                .multilineTextAlignment(.trailing)
+                .frame(width: 44)
+            Text("GB를 넘으면 자동으로 이동")
+            Spacer()
+            Toggle("", isOn: $state.autoMoveEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+        }
+        .foregroundStyle(state.autoMoveEnabled ? .primary : .secondary)
+    }
+}
+
+// MARK: 오른쪽: 미리보기 / 기록
+
+private struct PreviewBox: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("기준 용량")
-                TextField("", value: $state.autoMoveGB, format: .number)
-                    .labelsHidden()
-                    .frame(width: 60)
-                Text("GB")
+                Text("최근 촬영").font(.headline)
+                Spacer()
+                if let p = state.lastImagePath {
+                    Text((p as NSString).lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
+                    } label: { Image(systemName: "magnifyingglass") }
+                    .buttonStyle(.borderless)
+                    .help("Finder에서 보기")
+                }
+            }
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.25))
+                if let img = state.lastThumbnail, let p = state.lastImagePath {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+                        .help("클릭하면 크게 보기")
+                } else {
+                    Text("아직 없음").foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct LogBox: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("기록").font(.headline)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(state.logs.enumerated()), id: \.offset) { i, line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                                .id(i)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(height: 130)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.15)))
+                .onChange(of: state.logs.count) { _ in
+                    if !state.logs.isEmpty { proxy.scrollTo(state.logs.count - 1, anchor: .bottom) }
+                }
             }
         }
     }
+}
 
-    // MARK: 웹캠
+// MARK: - 설정 창 (⌘,)
 
-    @ViewBuilder
-    private var webcamSection: some View {
-        Toggle("웹캠 사진 포함", isOn: $state.includeWebcam)
-        if state.includeWebcam {
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            WebcamSettings().tabItem { Label("웹캠", systemImage: "camera") }
+            GeneralSettings().tabItem { Label("일반", systemImage: "gearshape") }
+            UpdateSettings().tabItem { Label("업데이트", systemImage: "arrow.down.circle") }
+        }
+        .frame(width: 480, height: 260)
+    }
+}
+
+private struct WebcamSettings: View {
+    @EnvironmentObject var state: AppState
+    @State private var cameras: [CameraInfo] = []
+
+    var body: some View {
+        Form {
+            Toggle("웹캠 사진 포함", isOn: $state.includeWebcam)
             HStack {
                 Picker("카메라", selection: $state.cameraID) {
                     Text("기본 (내장 카메라)").tag("")
-                    ForEach(cameras) { c in
-                        Text(c.name).tag(c.id)
-                    }
+                    ForEach(cameras) { c in Text(c.name).tag(c.id) }
                 }
                 Button {
                     cameras = WebcamGrabber.cameraList()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
+                } label: { Image(systemName: "arrow.clockwise") }
                 .help("카메라 목록 새로고침")
             }
+            .disabled(!state.includeWebcam)
             Toggle("좌우 반전 (거울 모드)", isOn: $state.mirrorWebcam)
+                .disabled(!state.includeWebcam)
         }
+        .formStyle(.grouped)
+        .onAppear { cameras = WebcamGrabber.cameraList() }
     }
+}
 
-    // MARK: 미리보기 / 로그 / 업데이트
+private struct GeneralSettings: View {
+    @EnvironmentObject var state: AppState
 
-    @ViewBuilder
-    private var previewSection: some View {
-        if let img = state.lastThumbnail, let p = state.lastImagePath {
-            Image(nsImage: img)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 280)
-                .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+    var body: some View {
+        Form {
+            Toggle("화면 잠금 중에는 촬영 건너뛰기", isOn: $state.skipWhenLocked)
+            Toggle("앱을 열면 바로 촬영 시작", isOn: $state.autoStart)
+            Toggle("로그인 시 자동 실행", isOn: Binding(
+                get: { state.launchAtLogin },
+                set: { state.setLaunchAtLogin($0) }))
+            Text("창을 닫아도 메뉴 막대 📷 아이콘에서 계속 촬영합니다.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct UpdateSettings: View {
+    @EnvironmentObject var updater: Updater
+
+    var body: some View {
+        Form {
             HStack {
-                Text((p as NSString).lastPathComponent).font(.caption)
+                Text("현재 버전 v\(updater.currentVersion)")
                 Spacer()
-                Button("Finder에서 보기") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: p)])
-                }
-                .controlSize(.small)
-            }
-        } else {
-            Text("아직 촬영한 이미지가 없습니다.").foregroundStyle(.secondary)
-        }
-    }
-
-    private var logView: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(state.logs.enumerated()), id: \.offset) { i, line in
-                        Text(line)
-                            .font(.system(size: 11, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .id(i)
-                    }
+                if updater.busy { ProgressView().controlSize(.small) }
+                if updater.updateAvailable, let v = updater.latestVersion {
+                    Button("v\(v)로 업데이트") { Task { await updater.install() } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(updater.busy)
+                } else {
+                    Button("업데이트 확인") { Task { await updater.check(silent: false) } }
+                        .disabled(updater.busy)
                 }
             }
-            .frame(height: 150)
-            .onChange(of: state.logs.count) { _ in
-                if !state.logs.isEmpty { proxy.scrollTo(state.logs.count - 1, anchor: .bottom) }
+            if !updater.status.isEmpty {
+                Text(updater.status).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .formStyle(.grouped)
     }
+}
 
-    @ViewBuilder
-    private var updateSection: some View {
-        HStack {
-            Text("현재 버전 v\(updater.currentVersion)")
-            Spacer()
-            if updater.busy { ProgressView().controlSize(.small) }
-            if updater.updateAvailable, let v = updater.latestVersion {
-                Button("v\(v)로 업데이트") { Task { await updater.install() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(updater.busy)
-            } else {
-                Button("업데이트 확인") { Task { await updater.check(silent: false) } }
-                    .disabled(updater.busy)
-            }
-        }
-        if !updater.status.isEmpty {
-            Text(updater.status).font(.caption).foregroundStyle(.secondary)
-        }
+// MARK: - 도우미
+
+func pickFolder(startAt: String) -> String? {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "선택"
+    if FileManager.default.fileExists(atPath: startAt) {
+        panel.directoryURL = URL(fileURLWithPath: startAt)
     }
+    return panel.runModal() == .OK ? panel.url?.path : nil
+}
 
-    // MARK: 도우미
+func openInFinder(_ path: String) {
+    try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+}
 
-    private func pickFolder(startAt: String) -> String? {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "선택"
-        if FileManager.default.fileExists(atPath: startAt) {
-            panel.directoryURL = URL(fileURLWithPath: startAt)
-        }
-        return panel.runModal() == .OK ? panel.url?.path : nil
-    }
-
-    private func openInFinder(_ path: String) {
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
-    }
-
-    private func openPrivacy(_ anchor: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
-        }
+func openPrivacy(_ anchor: String) {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+        NSWorkspace.shared.open(url)
     }
 }
