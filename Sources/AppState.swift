@@ -261,13 +261,17 @@ final class AppState: ObservableObject {
 
     // MARK: 이동
 
-    func moveNow(auto: Bool = false) async {
+    func moveNow(auto: Bool = false, before: String? = nil) async {
         guard !isMoving else { return }
         let src = outputDir, dst = moveDir
         isMoving = true
         defer { isMoving = false }
-        log(auto ? "용량 \(folderSizeText) 초과 → 자동 이동 시작" : "이동 시작 → \(dst)")
-        let result = await Task.detached(priority: .utility) { FileOps.moveImages(from: src, to: dst) }.value
+        if let b = before {
+            log("\(b.suffix(6)) 이전 사진·영상 자동 이동 시작")
+        } else {
+            log(auto ? "용량 \(folderSizeText) 초과 → 자동 이동 시작" : "이동 시작 → \(dst)")
+        }
+        let result = await Task.detached(priority: .utility) { FileOps.moveImages(from: src, to: dst, before: before) }.value
         switch result {
         case .success(let r):
             var msg = "이동 완료: \(r.moved)개"
