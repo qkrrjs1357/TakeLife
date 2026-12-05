@@ -85,10 +85,12 @@ private struct StatusBar: View {
 }
 
 struct SettingsButton: View {
+    @Environment(\.openWindow) private var openWindow
+
     var body: some View {
         Button {
+            openWindow(id: "settings")
             NSApp.activate(ignoringOtherApps: true)
-            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
         } label: {
             Image(systemName: "gearshape")
         }
@@ -313,7 +315,7 @@ struct SettingsView: View {
             GeneralSettings().tabItem { Label("일반", systemImage: "gearshape") }
             UpdateSettings().tabItem { Label("업데이트", systemImage: "arrow.down.circle") }
         }
-        .frame(width: 480, height: 260)
+        .frame(width: 480, height: 300)
     }
 }
 
@@ -345,6 +347,7 @@ private struct WebcamSettings: View {
 
 private struct GeneralSettings: View {
     @EnvironmentObject var state: AppState
+    @AppStorage("showMenuBar") private var showMenuBar = true
 
     var body: some View {
         Form {
@@ -353,7 +356,10 @@ private struct GeneralSettings: View {
             Toggle("로그인 시 자동 실행", isOn: Binding(
                 get: { state.launchAtLogin },
                 set: { state.setLaunchAtLogin($0) }))
-            Text("창을 닫아도 메뉴 막대 📷 아이콘에서 계속 촬영합니다.")
+            Toggle("메뉴 막대에 📷 아이콘 표시", isOn: $showMenuBar)
+            Text(showMenuBar
+                 ? "창을 닫아도 메뉴 막대 아이콘에서 계속 촬영·조작할 수 있습니다."
+                 : "창을 닫아도 촬영은 계속됩니다. Dock의 TakeLife 아이콘을 누르면 창이 다시 열립니다.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
