@@ -6,6 +6,7 @@ struct TakeLifeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var state = AppState.shared
     @StateObject private var updater = Updater.shared
+    @AppStorage("showMenuBar") private var showMenuBar = true
 
     var body: some Scene {
         Window("TakeLife", id: "main") {
@@ -15,18 +16,20 @@ struct TakeLifeApp: App {
         }
         .defaultSize(width: 880, height: 580)
 
-        Settings {
+        Window("TakeLife 설정", id: "settings") {
             SettingsView()
                 .environmentObject(state)
                 .environmentObject(updater)
         }
+        .windowResizability(.contentSize)
+        .commands { SettingsCommand() }
 
         Window("타임랩스 만들기", id: "timelapse") {
             TimelapseView()
         }
         .defaultSize(width: 500, height: 560)
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $showMenuBar) {
             MenuContent()
                 .environmentObject(state)
         } label: {
@@ -70,5 +73,20 @@ struct MenuContent: View {
         }
         Button("종료") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+}
+
+/// 앱 메뉴의 "설정…" (⌘,)
+struct SettingsCommand: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("설정…") {
+                openWindow(id: "settings")
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            .keyboardShortcut(",")
+        }
     }
 }
