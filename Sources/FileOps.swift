@@ -3,11 +3,49 @@ import Foundation
 enum FileOps {
 
     /// 앱이 만든 촬영 파일인지 (원본 백업 기능: [0-9]*.jpg, [0-9]*.mp4)
-    static let prefix = "takelife_"
+    static let prefixKey = "filePrefix"
+
+    /// 사용자가 정한 문구 + "_" (비워 두면 접두어 없음)
+    static var prefix: String {
+        let w = (UserDefaults.standard.string(forKey: prefixKey) ?? "takelife").trimmingCharacters(in: .whitespaces)
+        return w.isEmpty ? "" : w + "_"
+    }
+
+    private static let coreRegex = try! NSRegularExpression(
+        pattern: "^(.*?)(\\d{8}_\\d{6}(?:_\\d+)?\\.jpe?g|\\d{8}(?:-\\d{8})?_timelapse(?:_\\d+)?\\.mp4)$",
+        options: [.caseInsensitive])
+
+    /// "tl_20261205_134500.jpg" → ("tl_", "20261205_134500.jpg")
+    static func splitCapture(_ name: String) -> (prefix: String, core: String)? {
+        let r = NSRange(name.startIndex..., in: name)
+        guard let m = coreRegex.firstMatch(in: name, range: r),
+              let p = Range(m.range(at: 1), in: name),
+              let c = Range(m.range(at: 2), in: name) else { return nil }
+        return (String(name[p]), String(name[c]))
+    }
+
+    /// 이미 찍힌 파일들의 앞 문구를 새 문구로 바꾼다
+    static func renamePrefix(in dir: String, to newPrefix: String) -> (renamed: Int, failed: Int) {
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: dir, isDirectory: true)
+        let names = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+        var ok = 0, bad = 0
+        for name in names {
+            guard let parts = splitCapture(name), parts.prefix != newPrefix else { continue }
+            let target = uniqueDestination(dir: base, name: newPrefix + parts.core)
+            do {
+                try fm.moveItem(at: base.appendingPathComponent(name), to: target)
+                ok += 1
+            } catch {
+                bad += 1
+            }
+        }
+        return (ok, bad)
+    }
 
     static func isCaptureFile(_ name: String) -> Bool {
-        let core = name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
-        guard let first = core.unicodeScalars.first,
+        if splitCapture(name) != nil { return true }
+        guard let first = name.unicodeScalars.first,
               CharacterSet.decimalDigits.contains(first) else { return false }
         let ext = (name as NSString).pathExtension.lowercased()
         return ["jpg", "jpeg", "png", "mp4"].contains(ext)
