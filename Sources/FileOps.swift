@@ -109,7 +109,15 @@ enum FileOps {
         var firstError: String?
     }
 
-    static func moveImages(from src: String, to dst: String) -> Result<MoveResult, Error> {
+    /// 파일 이름 속 촬영 날짜 (yyyyMMdd)
+    static func dateOf(_ name: String) -> String? {
+        guard let r = name.range(of: "\\d{8}_\\d{6}(_\\d+)?\\.(jpe?g|png|mp4)$",
+                                 options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return String(name[r].prefix(8))
+    }
+
+    /// before 가 있으면 그 날짜보다 이전 파일만 옮긴다
+    static func moveImages(from src: String, to dst: String, before: String? = nil) -> Result<MoveResult, Error> {
         let fm = FileManager.default
         let s = URL(fileURLWithPath: src).standardizedFileURL.path
         let d = URL(fileURLWithPath: dst).standardizedFileURL.path
@@ -122,6 +130,9 @@ enum FileOps {
         let dstURL = URL(fileURLWithPath: dst, isDirectory: true)
         var r = MoveResult()
         for file in captureFiles(in: src) {
+            if let b = before {
+                guard let d = dateOf(file.lastPathComponent), d < b else { continue }
+            }
             let target = uniqueDestination(dir: dstURL, name: file.lastPathComponent)
             do {
                 try fm.moveItem(at: file, to: target)
