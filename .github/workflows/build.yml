@@ -8,6 +8,11 @@ on:
 permissions:
   contents: write
 
+# 빌드가 겹치면 순서대로 하나씩 (최신 표시가 꼬이지 않게)
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: macos-15
