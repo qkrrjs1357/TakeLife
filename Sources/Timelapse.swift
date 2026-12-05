@@ -9,7 +9,7 @@ import ImageIO
 enum TimelapseEngine {
 
     private static let nameRegex = try! NSRegularExpression(
-        pattern: "^(?:takelife_)?(\\d{8})_\\d{6}(_\\d+)?\\.jpe?g$", options: [.caseInsensitive])
+        pattern: "^(?:.*_)?(\\d{8})_\\d{6}(_\\d+)?\\.jpe?g$", options: [.caseInsensitive])
 
     /// "20261205_103000.jpg" → "20261205"
     static func dayOf(_ name: String) -> String? {
