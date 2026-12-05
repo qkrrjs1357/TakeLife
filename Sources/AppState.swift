@@ -115,8 +115,20 @@ final class AppState: ObservableObject {
     func onLaunch() {
         log("TakeLife v\(Updater.shared.currentVersion) 실행")
         refreshPermissions()
-        refreshFolderSize()
+        renameOldFiles()
         if autoStart { start() }
+    }
+
+    /// 예전 이름의 사진/영상에 takelife_ 붙이기 (저장 폴더 + 이동 폴더)
+    func renameOldFiles() {
+        let dirs = [outputDir, moveDir]
+        Task {
+            let n = await Task.detached(priority: .utility) {
+                dirs.reduce(0) { $0 + FileOps.addPrefixToOldFiles(in: $1) }
+            }.value
+            if n > 0 { log("기존 파일 \(n)개 이름 변경 → takelife_…") }
+            await refreshFolderSizeAsync()
+        }
     }
 
     func start() {
