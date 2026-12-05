@@ -22,6 +22,7 @@ struct ContentView: View {
                         FolderRow(path: $state.outputDir, defaultPath: AppState.defaultOutputDir)
                     }
                     Section("이동하기") { MoveSection() }
+                    Section("파일 이름") { PrefixSection() }
                 }
                 .formStyle(.grouped)
                 .frame(width: 440)
@@ -239,6 +240,40 @@ private struct MoveSection: View {
                 .toggleStyle(.switch)
         }
         .foregroundStyle(state.autoMoveEnabled ? .primary : .secondary)
+    }
+}
+
+// MARK: 파일 이름 앞 문구
+
+private struct PrefixSection: View {
+    @EnvironmentObject var state: AppState
+    @State private var confirm = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("앞에 붙일 문구")
+            TextField("없음", text: $state.prefixWord)
+                .labelsHidden()
+                .frame(width: 110)
+            Spacer()
+            Text("\(state.fullPrefix)20261205_134500.jpg")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.secondary)
+        }
+        HStack {
+            Button("기존 파일 이름도 바꾸기") { confirm = true }
+                .disabled(state.isRenaming)
+            if state.isRenaming { ProgressView().controlSize(.small) }
+            Spacer()
+            Text("저장 폴더 + 이동 폴더")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .alert("기존 파일 이름 바꾸기", isPresented: $confirm) {
+            Button("바꾸기") { Task { await state.renameExisting() } }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("저장 폴더와 이동 폴더의 촬영 사진·타임랩스 이름 앞부분을 '\(state.fullPrefix.isEmpty ? "(문구 없음)" : state.fullPrefix)'로 바꿉니다.")
+        }
     }
 }
 
