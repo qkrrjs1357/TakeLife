@@ -6,6 +6,7 @@ import AVFoundation
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
+    @AppStorage("showPreview") private var showPreview = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,8 +29,8 @@ struct ContentView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    PreviewBox()
-                    LogBox()
+                    if showPreview { PreviewBox() }
+                    LogBox(expand: !showPreview)
                 }
                 .padding(14)
                 .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
@@ -245,6 +246,7 @@ private struct MoveSection: View {
 
 private struct PreviewBox: View {
     @EnvironmentObject var state: AppState
+    @AppStorage("showPreview") private var showPreview = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -259,6 +261,11 @@ private struct PreviewBox: View {
                     .buttonStyle(.borderless)
                     .help("Finder에서 보기")
                 }
+                Button {
+                    showPreview = false
+                } label: { Image(systemName: "eye.slash") }
+                .buttonStyle(.borderless)
+                .help("미리보기 숨기기 (설정 › 일반에서 다시 켤 수 있음)")
             }
             ZStack {
                 RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.25))
@@ -279,10 +286,22 @@ private struct PreviewBox: View {
 
 private struct LogBox: View {
     @EnvironmentObject var state: AppState
+    var expand = false
+    @AppStorage("showPreview") private var showPreview = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("기록").font(.headline)
+            HStack {
+                Text("기록").font(.headline)
+                Spacer()
+                if !showPreview {
+                    Button {
+                        showPreview = true
+                    } label: { Label("미리보기 보기", systemImage: "eye") }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -296,7 +315,7 @@ private struct LogBox: View {
                     }
                     .padding(6)
                 }
-                .frame(height: 130)
+                .frame(minHeight: 130, maxHeight: expand ? .infinity : 130)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.15)))
                 .onChange(of: state.logs.count) { _ in
                     if !state.logs.isEmpty { proxy.scrollTo(state.logs.count - 1, anchor: .bottom) }
@@ -315,7 +334,7 @@ struct SettingsView: View {
             GeneralSettings().tabItem { Label("일반", systemImage: "gearshape") }
             UpdateSettings().tabItem { Label("업데이트", systemImage: "arrow.down.circle") }
         }
-        .frame(width: 480, height: 300)
+        .frame(width: 480, height: 330)
     }
 }
 
@@ -348,6 +367,7 @@ private struct WebcamSettings: View {
 private struct GeneralSettings: View {
     @EnvironmentObject var state: AppState
     @AppStorage("showMenuBar") private var showMenuBar = true
+    @AppStorage("showPreview") private var showPreview = true
 
     var body: some View {
         Form {
@@ -356,6 +376,7 @@ private struct GeneralSettings: View {
             Toggle("로그인 시 자동 실행", isOn: Binding(
                 get: { state.launchAtLogin },
                 set: { state.setLaunchAtLogin($0) }))
+            Toggle("메인 창에 최근 촬영 미리보기 표시", isOn: $showPreview)
             Toggle("메뉴 막대에 📷 아이콘 표시", isOn: $showMenuBar)
             Text(showMenuBar
                  ? "창을 닫아도 메뉴 막대 아이콘에서 계속 촬영·조작할 수 있습니다."
