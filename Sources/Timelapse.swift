@@ -51,7 +51,7 @@ enum TimelapseEngine {
     }
 
     /// 사진들을 HEVC mp4로 묶는다
-    static func make(frames: [URL], output: URL, fps: Int, maxWidth: Int,
+    static func make(frames: [URL], output: URL, fps: Double, maxWidth: Int,
                      progress: @escaping @Sendable (Int, Int) -> Void) async throws {
         guard let first = frames.first, let size0 = imageSize(first) else {
             throw SimpleError("사진을 읽을 수 없습니다")
@@ -99,7 +99,7 @@ enum TimelapseEngine {
 
                 let ok = autoreleasepool { draw(url, into: pb, width: W, height: H) }
                 if ok {
-                    let time = CMTime(value: written, timescale: Int32(fps))
+                    let time = CMTime(seconds: Double(written) / fps, preferredTimescale: 600_000)
                     guard adaptor.append(pb, withPresentationTime: time) else {
                         throw SimpleError("프레임 추가 실패: \(writer.error?.localizedDescription ?? "")")
                     }
@@ -181,7 +181,15 @@ final class TimelapseManager: ObservableObject {
 
     @Published var source: Source { didSet { d.set(source.rawValue, forKey: "tl.source"); Task { await refreshDays() } } }
     @Published var customDir: String { didSet { d.set(customDir, forKey: "tl.customDir"); Task { await refreshDays() } } }
-    @Published var fps: Int { didSet { d.set(fps, forKey: "tl.fps") } }
+    @Published var fps: Double { didSet { if fps < 0.1 { fps = 0.1 }; if fps > 1000 { fps = 1000 }; d.set(fps, forKey: "tl.fps") } }
+    /// 영상 파일 이름 (예: TL_Time-lapse → TL_Time-lapse_20261205_134500.mp4)
+    @Published var videoName: String {
+        didSet {
+            let clean = videoName.filter { !"/:\\".contains($0) }
+            if clean != videoName { videoName = clean }
+            d.set(videoName, forKey: "tl.videoName")
+        }
+    }
     @Published var maxWidth: Int { didSet { d.set(maxWidth, forKey: "tl.maxWidth") } }
     @Published var autoDaily: Bool { didSet { d.set(autoDaily, forKey: "tl.autoDaily") } }
 
@@ -199,7 +207,8 @@ final class TimelapseManager: ObservableObject {
         d.register(defaults: ["tl.source": Source.output.rawValue, "tl.fps": 24, "tl.maxWidth": 1920, "tl.autoDaily": false])
         source = Source(rawValue: d.string(forKey: "tl.source") ?? "") ?? .output
         customDir = d.string(forKey: "tl.customDir") ?? NSHomeDirectory() + "/Pictures"
-        fps = d.integer(forKey: "tl.fps")
+        fps = max(0.1, d.double(forKey: "tl.fps"))
+        videoName = d.string(forKey: "tl.videoName") ?? "TL_Time-lapse"
         maxWidth = d.integer(forKey: "tl.maxWidth")
         autoDaily = d.bool(forKey: "tl.autoDaily")
     }
@@ -217,7 +226,7 @@ final class TimelapseManager: ObservableObject {
     }
 
     var durationText: String {
-        let secs = Double(selectedCount) / Double(max(fps, 1))
+        let secs = Double(selectedCount) / max(fps, 0.1)
         return secs >= 60 ? String(format: "%d분 %d초", Int(secs) / 60, Int(secs) % 60) : String(format: "%.1f초", secs)
     }
 
@@ -248,9 +257,9 @@ final class TimelapseManager: ObservableObject {
             status = "사진이 없습니다."
             return
         }
-        let firstDay = TimelapseEngine.dayOf(frames.first!.lastPathComponent) ?? "timelapse"
-        let lastDay = TimelapseEngine.dayOf(frames.last!.lastPathComponent) ?? firstDay
-        let name = FileOps.prefix + (firstDay == lastDay ? "\(firstDay)_timelapse.mp4" : "\(firstDay)-\(lastDay)_timelapse.mp4")
+        let stamp = FileOps.splitCapture(frames.first!.lastPathComponent).map { String($0.core.prefix(15)) } ?? "timelapse"
+        let base = videoName.trimmingCharacters(in: .whitespaces)
+        let name = base.isEmpty ? "\(stamp).mp4" : "\(base)_\(stamp).mp4"
         let output = FileOps.uniqueDestination(dir: URL(fileURLWithPath: dir, isDirectory: true), name: name)
 
         status = "만드는 중… (\(frames.count)장)"
@@ -348,8 +357,27 @@ struct TimelapseView: View {
             }
 
             Section("영상 설정") {
-                Picker("속도", selection: $tl.fps) {
-                    ForEach([10, 15, 24, 30, 60], id: \.self) { Text("초당 \($0)장").tag($0) }
+                HStack(spacing: 6) {
+                    Text("파일 이름")
+                    Spacer()
+                    TextField("TL_Time-lapse", text: $tl.videoName)
+                        .labelsHidden()
+                        .frame(width: 170)
+                    Text("_20261205_134500.mp4")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 6) {
+                    Text("속도")
+                    Spacer()
+                    Text("초당")
+                    TextField("", value: $tl.fps, format: .number)
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 60)
+                    Stepper("", value: $tl.fps, in: 0.1...1000, step: 1)
+                        .labelsHidden()
+                    Text("장")
                 }
                 Picker("크기", selection: $tl.maxWidth) {
                     Text("가로 1280").tag(1280)
