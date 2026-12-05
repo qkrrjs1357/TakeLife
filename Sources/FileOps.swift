@@ -3,11 +3,30 @@ import Foundation
 enum FileOps {
 
     /// 앱이 만든 촬영 파일인지 (원본 백업 기능: [0-9]*.jpg, [0-9]*.mp4)
+    static let prefix = "takelife_"
+
     static func isCaptureFile(_ name: String) -> Bool {
-        guard let first = name.unicodeScalars.first,
+        let core = name.hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
+        guard let first = core.unicodeScalars.first,
               CharacterSet.decimalDigits.contains(first) else { return false }
         let ext = (name as NSString).pathExtension.lowercased()
         return ["jpg", "jpeg", "png", "mp4"].contains(ext)
+    }
+
+    /// 예전 이름(20261205_134500.jpg)을 takelife_20261205_134500.jpg 로 바꾼다
+    static func addPrefixToOldFiles(in dir: String) -> Int {
+        let re = try! NSRegularExpression(pattern: "^\\d{8}[_-].*\\.(jpe?g|mp4)$", options: [.caseInsensitive])
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: dir, isDirectory: true)
+        let names = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+        var count = 0
+        for name in names {
+            let range = NSRange(name.startIndex..., in: name)
+            guard re.firstMatch(in: name, range: range) != nil else { continue }
+            let target = uniqueDestination(dir: base, name: prefix + name)
+            if (try? fm.moveItem(at: base.appendingPathComponent(name), to: target)) != nil { count += 1 }
+        }
+        return count
     }
 
     static func folderSize(_ path: String) -> Int64 {
