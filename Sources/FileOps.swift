@@ -45,6 +45,8 @@ enum FileOps {
 
     static func isCaptureFile(_ name: String) -> Bool {
         if splitCapture(name) != nil { return true }
+        // 타임랩스 영상 (예: TL_Time-lapse_20261205_134500.mp4)
+        if name.range(of: "\\d{8}_\\d{6}(_\\d+)?\\.mp4$", options: [.regularExpression, .caseInsensitive]) != nil { return true }
         guard let first = name.unicodeScalars.first,
               CharacterSet.decimalDigits.contains(first) else { return false }
         let ext = (name as NSString).pathExtension.lowercased()
