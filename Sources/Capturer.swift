@@ -92,12 +92,12 @@ enum Capturer {
             return .failed("이미지 결합 실패", longRetry: false)
         }
 
-        let tmpOut = tmp.appendingPathComponent("\(stamp).jpg")
+        let tmpOut = tmp.appendingPathComponent("\(FileOps.prefix)\(stamp).jpg")
         guard writeJPEG(combined, to: tmpOut) else {
             return .failed("JPEG 저장 실패", longRetry: false)
         }
 
-        let final = FileOps.uniqueDestination(dir: outDir, name: "\(stamp).jpg")
+        let final = FileOps.uniqueDestination(dir: outDir, name: "\(FileOps.prefix)\(stamp).jpg")
         do {
             try fm.moveItem(at: tmpOut, to: final)
         } catch {
