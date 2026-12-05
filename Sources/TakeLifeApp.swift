@@ -13,7 +13,13 @@ struct TakeLifeApp: App {
                 .environmentObject(state)
                 .environmentObject(updater)
         }
-        .defaultSize(width: 560, height: 820)
+        .defaultSize(width: 880, height: 580)
+
+        Settings {
+            SettingsView()
+                .environmentObject(state)
+                .environmentObject(updater)
+        }
 
         Window("타임랩스 만들기", id: "timelapse") {
             TimelapseView()
