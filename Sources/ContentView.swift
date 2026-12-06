@@ -23,6 +23,7 @@ struct ContentView: View {
                     }
                     Section("이동하기") { MoveSection() }
                     Section("파일 이름") { PrefixSection() }
+                    Section("구글포토 정리") { PhotosOrganizerSection() }
                 }
                 .formStyle(.grouped)
                 .frame(width: 440)

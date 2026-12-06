@@ -6,6 +6,7 @@ struct TakeLifeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var state = AppState.shared
     @StateObject private var updater = Updater.shared
+    @StateObject private var organizer = PhotosOrganizer.shared
     @AppStorage("showMenuBar") private var showMenuBar = true
 
     var body: some Scene {
@@ -13,6 +14,7 @@ struct TakeLifeApp: App {
             MainWindow()
                 .environmentObject(state)
                 .environmentObject(updater)
+                .environmentObject(organizer)
         }
         .defaultSize(width: 880, height: 580)
 
@@ -32,6 +34,7 @@ struct TakeLifeApp: App {
         MenuBarExtra(isInserted: $showMenuBar) {
             MenuContent()
                 .environmentObject(state)
+                .environmentObject(organizer)
         } label: {
             Image(systemName: state.isRunning ? "camera.fill" : "camera")
         }
@@ -43,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in
             AppState.shared.onLaunch()
             TimelapseManager.shared.startAutoLoop()
+            PhotosOrganizer.shared.start()
             await Updater.shared.check(silent: true)
         }
     }
@@ -53,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 struct MenuContent: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var organizer: PhotosOrganizer
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -65,6 +70,13 @@ struct MenuContent: View {
         Button("타임랩스 만들기…") {
             openWindow(id: "timelapse")
             NSApp.activate(ignoringOtherApps: true)
+        }
+        Divider()
+        if organizer.isRunning || organizer.isPreparing {
+            Text("구글포토 정리 중…")
+            Button("구글포토 정리 중지") { organizer.stop() }
+        } else {
+            Button("구글포토 정리") { Task { await organizer.runNow() } }
         }
         Divider()
         Button("창 열기") {
