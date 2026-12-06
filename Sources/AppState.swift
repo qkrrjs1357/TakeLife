@@ -261,13 +261,21 @@ final class AppState: ObservableObject {
 
     // MARK: 이동
 
+    /// 오늘 날짜 것만 남기고 이전 날짜 사진·영상 전부 이동
+    func moveBeforeToday() async {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd"
+        await moveNow(before: f.string(from: Date()))
+    }
+
     func moveNow(auto: Bool = false, before: String? = nil) async {
         guard !isMoving else { return }
         let src = outputDir, dst = moveDir
         isMoving = true
         defer { isMoving = false }
         if let b = before {
-            log("\(b.suffix(6)) 이전 사진·영상 자동 이동 시작")
+            log("\(b.suffix(6)) 이전 사진·영상 \(auto ? "자동 " : "")이동 시작 → \(dst)")
         } else {
             log(auto ? "용량 \(folderSizeText) 초과 → 자동 이동 시작" : "이동 시작 → \(dst)")
         }
