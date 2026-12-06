@@ -19,6 +19,9 @@ lipo -create build/TakeLife-arm64 build/TakeLife-x86_64 -output "$APP/Contents/M
 
 sed "s/__VERSION__/$VERSION/g" Info.plist > "$APP/Contents/Info.plist"
 
+# 구글포토 정리 프로그램 (앱이 처음 실행할 때 ~/Applications/TL-Organizer 로 복사)
+cp -R organizer "$APP/Contents/Resources/organizer"
+
 # 앱 아이콘 (실패해도 빌드는 계속)
 if xcrun swift tools/make_icon.swift build/icon_1024.png; then
   ICONSET=build/AppIcon.iconset
