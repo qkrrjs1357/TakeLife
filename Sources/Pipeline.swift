@@ -24,7 +24,7 @@ enum PipeOpt: String, CaseIterable, Identifiable {
     // 확인·재시도
     case verify, retry
     // Syncthing
-    case syncthing, keep7
+    case syncthing, keep7, macRestart
     // 업데이트
     case autoUpdate
     // 알림
@@ -40,6 +40,7 @@ enum PipeOpt: String, CaseIterable, Identifiable {
         case .retry: return "정리가 실패하면 30분 뒤 다시 하기 (최대 3번)"
         case .syncthing: return "Syncthing 전송 진행률 보기"
         case .keep7: return "지워진 원본을 맥에 7일 보관 (Syncthing 휴지통)"
+        case .macRestart: return "픽셀과 30분 넘게 연결이 안 되면 맥 Syncthing 재시작"
         case .autoUpdate: return "새 버전 나오면 자동으로 설치"
         case .nDone: return "구글포토 정리 완료"
         case .nError: return "구글포토 정리 오류"
@@ -57,6 +58,7 @@ enum PipeOpt: String, CaseIterable, Identifiable {
         case .strict: return "끄면: 이동 폴더 파일이 줄어들다 3분 동안 멈추면 정리해요."
         case .phoneMark: return "폰이 공간 확보를 끝내고 남긴 표시까지 확인해요. 표시가 30분 안에 안 오면 그냥 진행해요."
         case .keep7: return "픽셀이 지운 원본이 Syncthing을 통해 맥에서도 지워질 때, 이동 폴더 안 .stversions 에 7일 남겼다가 자동으로 비워요."
+        case .macRestart: return "폰 Syncthing은 폰 앱이 다시 켜요. 그 뒤에도 연결이 안 되면 맥 쪽을 재시작해요 (2시간에 한 번까지)."
         case .nDone: return "자동 사이클로 정리할 때는 '하루 사이클 요약'이 켜져 있으면 그것 하나만 보내요."
         default: return nil
         }
@@ -64,7 +66,7 @@ enum PipeOpt: String, CaseIterable, Identifiable {
 
     static let conditions: [PipeOpt] = [.strict, .phoneMark]
     static let checks: [PipeOpt] = [.verify, .retry]
-    static let syncthingOpts: [PipeOpt] = [.syncthing, .keep7]
+    static let syncthingOpts: [PipeOpt] = [.syncthing, .keep7, .macRestart]
     static let notifications: [PipeOpt] = [.nDone, .nError, .nCleared, .nSummary, .nMissing, .nSyncStall, .nBackupStall, .nUpdate]
 }
 
@@ -116,6 +118,8 @@ final class Pipeline: ObservableObject {
     private var lastSyncFetch = Date.distantPast
     private var lastUpdateCheck = Date()   // 앱 시작 때는 AppDelegate가 이미 확인함
     private var keepApplied = false
+    private var disconnectedSince: Date?
+    private var lastMacRestart = Date.distantPast
 
     private static let file: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -378,9 +382,19 @@ final class Pipeline: ObservableObject {
 
     private func maintenance() async {
         let now = Date()
-        if (on(.syncthing) || on(.nSyncStall)), current?.clearedAt == nil, current != nil,
+        if (on(.syncthing) || on(.nSyncStall) || on(.macRestart)), current?.clearedAt == nil, current != nil,
            now.timeIntervalSince(lastSyncFetch) >= 60 {
             await refreshSync(force: false)
+        }
+        // 픽셀과 30분 넘게 연결이 안 되면 맥 Syncthing 재시작 (2시간에 한 번까지)
+        if on(.macRestart), let ds = disconnectedSince, now.timeIntervalSince(ds) >= 1800,
+           now.timeIntervalSince(lastMacRestart) >= 7200 {
+            lastMacRestart = now
+            disconnectedSince = nil
+            switch await SyncthingAPI.shared.restart(folderPath: current?.dir ?? AppState.shared.moveDir) {
+            case .success: log("픽셀과 30분 넘게 연결이 안 돼서 맥 Syncthing을 재시작했어요")
+            case .failure(let e): log("맥 Syncthing 재시작 실패: " + e.localizedDescription)
+            }
         }
         if !keepApplied, on(.keep7) { await applyKeep7() }
         if on(.autoUpdate), now.timeIntervalSince(lastUpdateCheck) >= 6 * 3600 {
@@ -394,7 +408,10 @@ final class Pipeline: ObservableObject {
         let dir = current?.dir ?? AppState.shared.moveDir
         let r = await SyncthingAPI.shared.info(forFolderPath: dir)
         switch r {
-        case .success(let i): sync = i; syncNote = ""
+        case .success(let i):
+            sync = i
+            syncNote = ""
+            if i.connected { disconnectedSince = nil } else if disconnectedSince == nil { disconnectedSince = Date() }
         case .failure(let e): sync = nil; syncNote = e.localizedDescription
         }
     }
@@ -610,6 +627,17 @@ final class SyncthingAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
                 if best == nil || pct < best!.percent { best = i }
             }
             return .success(best!)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// 맥 Syncthing 재시작
+    func restart(folderPath: String) async -> Result<Void, Error> {
+        do {
+            let c = try loadConf(folderPath: folderPath)
+            _ = try await call(c, "POST", "/rest/system/restart")
+            return .success(())
         } catch {
             return .failure(error)
         }
