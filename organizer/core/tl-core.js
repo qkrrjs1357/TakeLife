@@ -1,7 +1,7 @@
 // TL 정리 core — runs inside photos.google.com. Shared by the Chrome extension and the background runner.
 const runTL = async () => {
   'use strict';
-  const VERSION = '2.1.0';
+  const VERSION = '2.1.1';
   const RUNNER = !!window.__tlRunnerMode; // true when driven by the background runner (no buttons, report status)
   const LIMIT = 20000; // Google Photos album limit
   const BATCH = 500;            // Google Photos selects at most 500 at a time
@@ -15,7 +15,7 @@ const runTL = async () => {
   const VIDEO_P = (window.__tlVideoPrefix || 'TL_Time-lapse_').trim();
   const CATS = [
     // time-lapse first: TL_Time-lapse_*.mp4, and older takelife_*timelapse*.mp4 files
-    { key: 'video', re: new RegExp('^(' + esc(VIDEO_P) + '.*|takelife_.*time-?lapse.*)\\.(mp4|mov|m4v)$', 'i'), label: '타임랩스 영상', base: 'TL_Time-lapse', family: /^TL_Time-lapse_\d{6}(_\d+)?$/ },
+    { key: 'video', re: new RegExp('^(' + esc(VIDEO_P) + '.*|.*time-?lapse.*)\\.(mp4|mov|m4v)$', 'i'), label: '타임랩스 영상', base: 'TL_Time-lapse', family: /^TL_Time-lapse_\d{6}(_\d+)?$/ },
     { key: 'photo', re: new RegExp('^' + esc(PHOTO_P) + '.*\\.(jpe?g|png|heic|heif|webp)$', 'i'), label: 'TakeLife 사진', base: 'TL', family: /^TL(_\d{6}(_\d+)?)?$/ },
   ];
   const catOf = (name) => (CATS.find(c => c.re.test(name || '')) || {}).key || null;
@@ -232,10 +232,10 @@ const runTL = async () => {
           if (top >= oldTop) continue;
           let g = curGroup;
           for (const h of heads) if (h.top <= top) g = h.t.split(' ')[0];
-          if (!seen.has(b.id)) {
-            const u = b.box.querySelector('[data-latest-bg]')?.getAttribute('data-latest-bg');
-            seen.set(b.id, { label: b.label, url: u, pos: sc.scrollTop, group: g });
-          }
+          const u = b.box.querySelector('[data-latest-bg]')?.getAttribute('data-latest-bg');
+          const prev = seen.get(b.id);
+          if (!prev) seen.set(b.id, { label: b.label, url: u, pos: sc.scrollTop, group: g });
+          else { if (!prev.url && u) prev.url = u; if (prev.label !== b.label && /^(사진|동영상)/.test(b.label)) prev.label = b.label; }
         }
         const lastHead = heads.filter(h => h.top < sc.clientHeight).pop();
         if (lastHead) curGroup = lastHead.t.split(' ')[0];
@@ -268,10 +268,12 @@ const runTL = async () => {
         if (sc.scrollTop + sc.clientHeight < sc.scrollHeight - 50) await ensureDrawing();
       }
       window.__tlScanEnd = { seen: seen.size, stale, scrollTop: Math.round(sc.scrollTop), scrollHeight: sc.scrollHeight };
-      const cands = [...seen].filter(([, v]) => !/보관처리됨/.test(v.label) && /^(사진|동영상)/.test(v.label) && v.url);
+      // every not-yet-archived photo/video is a candidate, also ones whose thumbnail hadn't loaded during the scan
+      const cands = [...seen].filter(([, v]) => !/보관처리됨/.test(v.label) && /^(사진|동영상)/.test(v.label));
       // 1) thumbnail size of every candidate (fast, in parallel)
       let done = 0;
       const sizeOf = async ([, v]) => {
+        if (!v.url) { v.size = '?'; done++; return; }
         const img = new Image();
         img.src = v.url.replace(/=w\d+-h\d+/, '=w800-h800');
         try { await img.decode(); v.size = img.naturalWidth + 'x' + img.naturalHeight; } catch (e) { v.size = '?'; }
@@ -296,9 +298,10 @@ const runTL = async () => {
           checked++; say('파일 이름 확인 중… ' + checked + ' / ' + toCheck + ' (크기별 샘플)');
           results.push(catOf(await readName(c[0], c[1].pos)));
         }
-        const same = results.every(r => r && r === results[0]);
+        // unknown size (thumbnail didn't load): never judge by samples, check each one
+        const same = !/\?$/.test(size) && results.every(r => r && r === results[0]);
         if (same) { known.add(size); for (const c of list) found.push({ id: c[0], pos: c[1].pos, group: c[1].group, cat: results[0] }); }
-        else if (results.some(Boolean) || wasKnown) {
+        else if (results.some(Boolean) || wasKnown || /\?$/.test(size)) {
           let k = 0;
           for (const c of list) {
             k++; say('같은 크기에 다른 사진이 섞여 있어서 한 장씩 확인 중… ' + k + ' / ' + list.length);
