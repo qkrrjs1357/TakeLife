@@ -10,13 +10,14 @@ final class PhotosOrganizer: ObservableObject {
     static let shared = PhotosOrganizer()
 
     enum Mode: String, CaseIterable, Identifiable {
-        case manual, hourly, times
+        case manual, hourly, times, pixel
         var id: String { rawValue }
         var label: String {
             switch self {
             case .manual: return "수동"
             case .hourly: return "매시간"
             case .times: return "정한 시각"
+            case .pixel: return "픽셀 백업 후"
             }
         }
     }
@@ -53,6 +54,13 @@ final class PhotosOrganizer: ObservableObject {
     @Published var lastRunDate: Date? { didSet { d.set(lastRunDate, forKey: K.lastRun) } }
 
     private var process: Process?
+    /// 픽셀 백업 후: 이동 폴더(Syncthing) 파일 수와 마지막으로 줄어든 시각
+    private var syncCount: Int?
+    private var lastDropAt: Date?
+    private var pixelPending: Bool {
+        get { d.bool(forKey: "gp.pixelPending") }
+        set { d.set(newValue, forKey: "gp.pixelPending") }
+    }
     private var loop: Task<Void, Never>?
     private var stopRequested = false
 
@@ -107,6 +115,9 @@ final class PhotosOrganizer: ObservableObject {
         case .times:
             let list = scheduledMinutes.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
             return list.isEmpty ? "시각을 입력하세요 (예: 03:00, 15:30)" : "매일 " + list.joined(separator: ", ")
+        case .pixel:
+            let folder = (AppState.shared.moveDir as NSString).lastPathComponent
+            return "\(folder)에서 사진이 지워지면(픽셀이 백업 후 공간 확보) 3분 뒤 실행"
         }
     }
 
@@ -124,11 +135,31 @@ final class PhotosOrganizer: ObservableObject {
     }
 
     private func tick() async {
-        guard !isRunning, !isPreparing else { return }
         let now = Date()
+        if mode == .pixel {
+            // Syncthing 폴더의 사진 수를 계속 지켜봄 (정리 중에도). 줄어들면 = 픽셀이 백업 후 지운 것
+            let dir = AppState.shared.moveDir
+            let count = await Task.detached(priority: .utility) { FileOps.captureFiles(in: dir).count }.value
+            if let prev = syncCount, count < prev {
+                lastDropAt = now
+                if !pixelPending { AppState.shared.log("구글포토 정리: 픽셀 공간 확보 감지 (\(prev) → \(count)개), 끝나면 정리할게요") }
+                pixelPending = true
+            }
+            syncCount = count
+            if pixelPending, lastDropAt == nil { lastDropAt = now } // 앱을 다시 켠 경우
+        } else {
+            syncCount = nil
+        }
+        guard !isRunning, !isPreparing else { return }
         switch mode {
         case .manual:
             return
+        case .pixel:
+            // 지워지는 게 3분 동안 멈추면 (다 지워짐) 한 번 실행
+            guard pixelPending, let t = lastDropAt, now.timeIntervalSince(t) >= 180 else { return }
+            pixelPending = false
+            lastDropAt = nil
+            await runNow(reason: "픽셀 백업 완료")
         case .hourly:
             if let last = lastRunDate, now.timeIntervalSince(last) < 3600 { return }
             await runNow(reason: "매시간 자동")
