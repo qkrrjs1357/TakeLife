@@ -263,7 +263,11 @@ final class TimelapseManager: ObservableObject {
             status = "사진이 없습니다."
             return false
         }
-        let stamp = FileOps.splitCapture(frames.first!.lastPathComponent).map { String($0.core.prefix(15)) } ?? "timelapse"
+        // 이름의 날짜·시각 = 영상을 만든 시각 (예: TL_Time-lapse_20261206_155050.mp4)
+        let sf = DateFormatter()
+        sf.locale = Locale(identifier: "en_US_POSIX")
+        sf.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = sf.string(from: Date())
         let base = videoName.trimmingCharacters(in: .whitespaces)
         let name = base.isEmpty ? "\(stamp).mp4" : "\(base)_\(stamp).mp4"
         let output = FileOps.uniqueDestination(dir: URL(fileURLWithPath: dir, isDirectory: true), name: name)
