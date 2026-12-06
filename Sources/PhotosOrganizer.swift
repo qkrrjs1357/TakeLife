@@ -54,19 +54,19 @@ final class PhotosOrganizer: ObservableObject {
     @Published var lastRunDate: Date? { didSet { d.set(lastRunDate, forKey: K.lastRun) } }
 
     private var process: Process?
-    /// 픽셀 백업 후: 이동 폴더(Syncthing) 파일 수와 마지막으로 줄어든 시각
-    private var syncCount: Int?
-    private var lastDropAt: Date?
-    private var pixelPending: Bool {
-        get { d.bool(forKey: "gp.pixelPending") }
-        set { d.set(newValue, forKey: "gp.pixelPending") }
+    /// 한 번 정리한 결과
+    enum Outcome {
+        case done(photos: Int, videos: Int, albums: [String])
+        case nothing
+        case failed(String)
+        case stopped
     }
     private var loop: Task<Void, Never>?
     private var stopRequested = false
 
     init() {
         let ud = UserDefaults.standard
-        mode = Mode(rawValue: ud.string(forKey: K.mode) ?? "") ?? .manual
+        mode = Mode(rawValue: ud.string(forKey: K.mode) ?? "") ?? .pixel
         timesText = ud.string(forKey: K.times) ?? "03:00"
         lastResult = ud.string(forKey: K.lastResult) ?? ""
         lastRunDate = ud.object(forKey: K.lastRun) as? Date
@@ -116,8 +116,7 @@ final class PhotosOrganizer: ObservableObject {
             let list = scheduledMinutes.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
             return list.isEmpty ? "시각을 입력하세요 (예: 03:00, 15:30)" : "매일 " + list.joined(separator: ", ")
         case .pixel:
-            let folder = (AppState.shared.moveDir as NSString).lastPathComponent
-            return "\(folder)에서 사진이 지워지면(픽셀이 백업 후 공간 확보) 3분 뒤 실행"
+            return "TakeLife가 옮긴 사진이 픽셀 백업·공간 확보로 지워지면 실행 (설정 › 자동화)"
         }
     }
 
@@ -125,6 +124,7 @@ final class PhotosOrganizer: ObservableObject {
 
     func start() {
         removeOldAgent()
+        Pipeline.shared.start()
         loop?.cancel()
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -136,30 +136,11 @@ final class PhotosOrganizer: ObservableObject {
 
     private func tick() async {
         let now = Date()
-        if mode == .pixel {
-            // Syncthing 폴더의 사진 수를 계속 지켜봄 (정리 중에도). 줄어들면 = 픽셀이 백업 후 지운 것
-            let dir = AppState.shared.moveDir
-            let count = await Task.detached(priority: .utility) { FileOps.captureFiles(in: dir).count }.value
-            if let prev = syncCount, count < prev {
-                lastDropAt = now
-                if !pixelPending { AppState.shared.log("구글포토 정리: 픽셀 공간 확보 감지 (\(prev) → \(count)개), 끝나면 정리할게요") }
-                pixelPending = true
-            }
-            syncCount = count
-            if pixelPending, lastDropAt == nil { lastDropAt = now } // 앱을 다시 켠 경우
-        } else {
-            syncCount = nil
-        }
         guard !isRunning, !isPreparing else { return }
         switch mode {
-        case .manual:
+        case .manual, .pixel:
+            // 픽셀 백업 후: 자동 사이클(Pipeline)이 알맞을 때 runNow 를 부름
             return
-        case .pixel:
-            // 지워지는 게 3분 동안 멈추면 (다 지워짐) 한 번 실행
-            guard pixelPending, let t = lastDropAt, now.timeIntervalSince(t) >= 180 else { return }
-            pixelPending = false
-            lastDropAt = nil
-            await runNow(reason: "픽셀 백업 완료")
         case .hourly:
             if let last = lastRunDate, now.timeIntervalSince(last) < 3600 { return }
             await runNow(reason: "매시간 자동")
@@ -182,22 +163,26 @@ final class PhotosOrganizer: ObservableObject {
 
     // MARK: 실행
 
-    func runNow(reason: String = "수동") async {
-        guard !isRunning, !isPreparing else { return }
+    @discardableResult
+    func runNow(reason: String = "수동", fromCycle: Bool = false) async -> Outcome {
+        guard !isRunning, !isPreparing else { return .failed("이미 정리 중이에요") }
         stopRequested = false
         // 이 앱이 돌리는 정리가 없는데 남아 있는 예전 실행(멈춘 것)은 치우고 시작
         await killLeftovers()
         guard FileManager.default.fileExists(atPath: Self.chromeApp) else {
-            finish("구글 크롬이 필요해요 (/Applications/Google Chrome.app)")
-            return
+            let m = "구글 크롬이 필요해요 (/Applications/Google Chrome.app)"
+            finish(m)
+            return reportError(m, fromCycle: fromCycle)
         }
         isPreparing = true
         let ok = await prepare()
         isPreparing = false
-        guard ok, !stopRequested else { return }
+        if stopRequested { return .stopped }
+        guard ok else { return reportError(lastMsg, fromCycle: fromCycle) }
         guard isSignedIn else {
-            finish("구글 로그인이 필요해요. '구글 로그인'을 눌러 한 번 로그인해 주세요.")
-            return
+            let m = "구글 로그인이 필요해요. '구글 로그인'을 눌러 한 번 로그인해 주세요."
+            finish(m)
+            return reportError(m, fromCycle: fromCycle)
         }
 
         isRunning = true
@@ -212,12 +197,36 @@ final class PhotosOrganizer: ObservableObject {
                 "TL_HOME": Self.home,
                 "TL_PHOTO_PREFIX": AppState.shared.fullPrefix,
                 "TL_VIDEO_PREFIX": TimelapseManager.shared.videoName.trimmingCharacters(in: .whitespaces) + "_",
+                "TL_NOTIFY": "0",   // 알림은 앱이 설정에 따라 보냄
             ],
             logName: "app"
         )
         isRunning = false
         process = nil
-        finish(stopRequested ? "중지했어요. 다음 실행 때 남은 것부터 이어서 해요." : summarize(result))
+        if stopRequested {
+            finish("중지했어요. 다음 실행 때 남은 것부터 이어서 해요.")
+            return .stopped
+        }
+        let (msg, out) = summarize(result)
+        finish(msg)
+        switch out {
+        case .done(let photos, let videos, let albums):
+            Pipeline.shared.noteRun(photos: photos, videos: videos, albums: albums)
+            let pl = Pipeline.shared
+            // 자동 사이클이면 '하루 사이클 요약' 알림 하나로 충분
+            if pl.on(.nDone) && !(fromCycle && pl.on(.nSummary)) { Notifier.send("구글포토 정리 완료", msg) }
+        case .failed(let m):
+            return reportError(m, fromCycle: fromCycle)
+        case .nothing, .stopped:
+            break
+        }
+        return out
+    }
+
+    /// 오류 알림 (자동 사이클이면 재시도 안내와 함께 Pipeline이 보냄)
+    private func reportError(_ msg: String, fromCycle: Bool) -> Outcome {
+        if !fromCycle && Pipeline.shared.on(.nError) { Notifier.send("구글포토 정리 오류", msg) }
+        return .failed(msg)
     }
 
     func stop() {
@@ -399,28 +408,41 @@ final class PhotosOrganizer: ObservableObject {
         return RunResult(exitCode: code, lines: collector.all())
     }
 
-    private func summarize(_ r: RunResult) -> String {
+    private func summarize(_ r: RunResult) -> (String, Outcome) {
         let lines = r.lines.map(Self.stripStamp)
+        // 실행기가 남기는 결과 줄: result: {"state":"done","photos":3,"videos":1,"albums":["TL_261205"]}
+        var counts: (Int, Int, [String])?
+        if let l = lines.last(where: { $0.hasPrefix("result:") }),
+           let data = l.dropFirst("result:".count).trimmingCharacters(in: .whitespaces).data(using: .utf8),
+           let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            counts = ((o["photos"] as? NSNumber)?.intValue ?? 0, (o["videos"] as? NSNumber)?.intValue ?? 0, o["albums"] as? [String] ?? [])
+        }
         if let l = lines.last(where: { $0.hasPrefix("done:") }) {
             // "done: TakeLife 사진 3장 -> TL_261205"
             let body = l.dropFirst("done:".count).trimmingCharacters(in: .whitespaces)
             let parts = body.components(separatedBy: " -> ")
-            return "✅ \(parts.first ?? body) → \(parts.count > 1 ? parts[1] : "") 앨범에 넣고 보관"
+            let msg = "✅ \(parts.first ?? body) → \(parts.count > 1 ? parts[1] : "") 앨범에 넣고 보관"
+            let c = counts ?? (0, 0, parts.count > 1 ? parts[1].components(separatedBy: ", ") : [])
+            return (msg, .done(photos: c.0, videos: c.1, albums: c.2))
         }
-        if lines.contains(where: { $0.hasPrefix("nothing to do") }) { return "정리할 새 사진이 없었어요" }
-        if lines.contains(where: { $0.hasPrefix("not signed in") }) { return "구글 로그인이 필요해요. '구글 로그인'을 눌러 주세요." }
-        if lines.contains(where: { $0.hasPrefix("another run is in progress") }) { return "이미 다른 정리가 실행 중이에요" }
-        if lines.contains(where: { $0.hasPrefix("the login Chrome window is still open") }) { return "로그인용 크롬 창이 열려 있어요. ⌘Q로 닫고 다시 눌러 주세요." }
+        if lines.contains(where: { $0.hasPrefix("nothing to do") }) { return ("정리할 새 사진이 없었어요", .nothing) }
+        func failed(_ m: String) -> (String, Outcome) { (m, .failed(m)) }
+        if lines.contains(where: { $0.hasPrefix("not signed in") }) { return failed("구글 로그인이 필요해요. '구글 로그인'을 눌러 주세요.") }
+        if lines.contains(where: { $0.hasPrefix("another run is in progress") }) { return failed("이미 다른 정리가 실행 중이에요") }
+        if lines.contains(where: { $0.hasPrefix("the login Chrome window is still open") }) { return failed("로그인용 크롬 창이 열려 있어요. ⌘Q로 닫고 다시 눌러 주세요.") }
         if let l = lines.last(where: { $0.hasPrefix("failed:") }) {
-            return "⚠️ " + l.dropFirst("failed:".count).trimmingCharacters(in: .whitespaces)
+            return failed("⚠️ " + l.dropFirst("failed:".count).trimmingCharacters(in: .whitespaces))
         }
         if let l = lines.last(where: { $0.hasPrefix("crash:") }) {
-            return "⚠️ 오류: " + l.dropFirst("crash:".count).trimmingCharacters(in: .whitespaces).prefix(150)
+            return failed("⚠️ 오류: " + l.dropFirst("crash:".count).trimmingCharacters(in: .whitespaces).prefix(150))
         }
-        return r.exitCode == 0 ? "끝났어요" : "⚠️ 오류로 멈췄어요 (기록: TL-Organizer/logs)"
+        return r.exitCode == 0 ? ("끝났어요", .nothing) : failed("⚠️ 오류로 멈췄어요 (기록: TL-Organizer/logs)")
     }
 
+    private var lastMsg = ""
+
     private func finish(_ msg: String) {
+        lastMsg = msg
         lastResult = msg + " · " + Self.mdhm.string(from: Date())
         currentLine = ""
         AppState.shared.log("구글포토 정리: " + msg)
@@ -522,5 +544,6 @@ struct PhotosOrganizerSection: View {
         Text(org.scheduleSummary + " · 앨범: TL → 가득 차면 TL_날짜 / 타임랩스: TL_Time-lapse_날짜")
             .font(.caption)
             .foregroundStyle(.secondary)
+        PipelineStatusView()
     }
 }
