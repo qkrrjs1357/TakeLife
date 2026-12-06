@@ -112,6 +112,7 @@ final class Pipeline: ObservableObject {
     @Published private(set) var syncNote = ""
     @Published private(set) var keepNote = ""
     @Published private(set) var organizing = false
+    @Published private(set) var macNote = ""
 
     private let d = UserDefaults.standard
     private var loop: Task<Void, Never>?
@@ -416,6 +417,29 @@ final class Pipeline: ObservableObject {
         }
     }
 
+    /// 설정 화면 버튼: 맥 Syncthing 재시작
+    func restartMacSyncthing() async {
+        macNote = "재시작 중…"
+        switch await SyncthingAPI.shared.restart(folderPath: current?.dir ?? AppState.shared.moveDir) {
+        case .success:
+            macNote = "✓ 맥 Syncthing을 재시작했어요"
+            log("맥 Syncthing 재시작 (직접)")
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            await refreshSync(force: true)
+        case .failure(let e):
+            macNote = "재시작 못 함: " + e.localizedDescription
+        }
+    }
+
+    /// 설정 화면에 보이는 Syncthing 상태 한 줄
+    var syncSummary: String {
+        if let s = sync {
+            let dev = s.device.isEmpty ? "픽셀" : s.device
+            return "Syncthing 연결됨 · \(dev) " + (s.connected ? "연결됨" : "연결 끊김") + String(format: " · 이동 폴더 전송 %.0f%%", s.percent)
+        }
+        return syncNote.isEmpty ? "Syncthing 상태 확인 중…" : "Syncthing: " + syncNote
+    }
+
     func applyKeep7() async {
         let dir = AppState.shared.moveDir
         let want = on(.keep7)
@@ -700,13 +724,19 @@ struct AutomationSettings: View {
             Section("확인·재시도") { rows(PipeOpt.checks) }
             Section("Syncthing") {
                 rows(PipeOpt.syncthingOpts)
-                if !p.keepNote.isEmpty { Text(p.keepNote).font(.caption).foregroundStyle(.secondary) }
-                if !p.syncNote.isEmpty { Text(p.syncNote).font(.caption).foregroundStyle(.secondary) }
+                Text(p.syncSummary).font(.caption).foregroundStyle(.secondary)
+                if !p.keepNote.isEmpty { Text("7일 보관: " + p.keepNote).font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button("연결 확인") { Task { await p.refreshSync(force: true) } }
+                    Button("맥 Syncthing 지금 재시작") { Task { await p.restartMacSyncthing() } }
+                }
+                if !p.macNote.isEmpty { Text(p.macNote).font(.caption).foregroundStyle(.secondary) }
             }
             Section("업데이트") { rows([.autoUpdate]) }
             Section("알림") { rows(PipeOpt.notifications) }
         }
         .formStyle(.grouped)
+        .task { await p.refreshSync(force: true) }
     }
 
     @ViewBuilder
