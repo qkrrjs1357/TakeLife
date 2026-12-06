@@ -1,0 +1,9 @@
+{
+  "name": "tl-organizer-runner",
+  "version": "2.1.0",
+  "private": true,
+  "description": "Background runner for TL 정리 (Google Photos TakeLife organizer)",
+  "dependencies": {
+    "playwright-core": "1.65.1"
+  }
+}
