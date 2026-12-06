@@ -43,8 +43,19 @@ enum FileOps {
         return (ok, bad)
     }
 
+    /// 타임랩스 영상인지 (TL_Time-lapse_….mp4, 예전 이름 …_timelapse.mp4 / TL_Time-lapse_20261205.mp4 포함)
+    static func isTimelapseVideo(_ name: String) -> Bool {
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard ["mp4", "mov", "m4v"].contains(ext) else { return false }
+        let lower = name.lowercased()
+        if lower.contains("time-lapse") || lower.contains("timelapse") { return true }
+        let base = (UserDefaults.standard.string(forKey: "tl.videoName") ?? "TL_Time-lapse").trimmingCharacters(in: .whitespaces)
+        return !base.isEmpty && name.hasPrefix(base + "_")
+    }
+
     static func isCaptureFile(_ name: String) -> Bool {
         if splitCapture(name) != nil { return true }
+        if isTimelapseVideo(name) { return true }
         // 타임랩스 영상 (예: TL_Time-lapse_20261205_134500.mp4)
         if name.range(of: "\\d{8}_\\d{6}(_\\d+)?\\.mp4$", options: [.regularExpression, .caseInsensitive]) != nil { return true }
         guard let first = name.unicodeScalars.first,
@@ -130,7 +141,8 @@ enum FileOps {
         let dstURL = URL(fileURLWithPath: dst, isDirectory: true)
         var r = MoveResult()
         for file in captureFiles(in: src) {
-            if let b = before {
+            // 날짜 기준은 사진에만: 다 만들어진 타임랩스 영상은 날짜와 상관없이 옮긴다
+            if let b = before, !isTimelapseVideo(file.lastPathComponent) {
                 guard let d = dateOf(file.lastPathComponent), d < b else { continue }
             }
             let target = uniqueDestination(dir: dstURL, name: file.lastPathComponent)
