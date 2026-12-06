@@ -154,6 +154,8 @@ final class PhotosOrganizer: ObservableObject {
     func runNow(reason: String = "수동") async {
         guard !isRunning, !isPreparing else { return }
         stopRequested = false
+        // 이 앱이 돌리는 정리가 없는데 남아 있는 예전 실행(멈춘 것)은 치우고 시작
+        await killLeftovers()
         guard FileManager.default.fileExists(atPath: Self.chromeApp) else {
             finish("구글 크롬이 필요해요 (/Applications/Google Chrome.app)")
             return
@@ -198,6 +200,26 @@ final class PhotosOrganizer: ObservableObject {
         p.waitUntilExit()
         isRunning = false
         isPreparing = false
+    }
+
+    /// 남아 있는 실행기와 숨겨진(headless) 정리용 크롬만 끈다. 로그인용 크롬 창은 건드리지 않음.
+    private func killLeftovers() async {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", """
+        found=0
+        for pid in $(pgrep -f "$1/runner.js"); do kill "$pid" && found=1; done
+        for pid in $(pgrep -f "user-data-dir=$1/chrome-profile"); do
+          ps -o command= -p "$pid" | grep -q -- --headless && kill "$pid" && found=1
+        done
+        rm -f "$1/run.lock"
+        [ "$found" = 1 ] && sleep 2
+        exit 0
+        """, "sh", Self.home]
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            p.terminationHandler = { _ in cont.resume() }
+            do { try p.run() } catch { p.terminationHandler = nil; cont.resume() }
+        }
     }
 
     /// 전용 크롬 창을 열어 구글에 로그인 (로그인 후 그 창은 ⌘Q로 닫기)
