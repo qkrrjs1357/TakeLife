@@ -27,6 +27,8 @@ enum PipeOpt: String, CaseIterable, Identifiable {
     case syncthing, keep7, macRestart
     // 업데이트
     case autoUpdate
+    // 폰 상태
+    case phoneInfo, bigWarn
     // 알림
     case nDone, nError, nCleared, nSummary, nMissing, nSyncStall, nBackupStall, nUpdate
 
@@ -50,6 +52,8 @@ enum PipeOpt: String, CaseIterable, Identifiable {
         case .nSyncStall: return "픽셀로 6시간 넘게 동기화가 안 될 때"
         case .nBackupStall: return "12시간이 지나도 백업·공간 확보가 안 끝날 때"
         case .nUpdate: return "TakeLife 자동 업데이트"
+        case .phoneInfo: return "픽셀 상태 보기 (남은 공간·최근 결과)"
+        case .bigWarn: return "폰에 안 들어가는 큰 파일 경고 (화면·알림)"
         }
     }
 
@@ -58,6 +62,8 @@ enum PipeOpt: String, CaseIterable, Identifiable {
         case .strict: return "끄면: 이동 폴더 파일이 줄어들다 3분 동안 멈추면 정리해요."
         case .phoneMark: return "폰이 공간 확보를 끝내고 남긴 표시까지 확인해요. 표시가 30분 안에 안 오면 그냥 진행해요."
         case .keep7: return "픽셀이 지운 원본이 Syncthing을 통해 맥에서도 지워질 때, 이동 폴더 안 .stversions 에 7일 남겼다가 자동으로 비워요."
+        case .phoneInfo: return "폰 앱(포토 공간 확보)에서 '폰 상태 보내기'를 켜고 보낼 폴더를 체크해야 보여요. 2시간 넘게 소식이 없으면 폰 Syncthing이 멈췄을 수 있다고 표시해요."
+        case .bigWarn: return "픽셀로 아직 못 보낸 파일 중 픽셀 남은 공간보다 큰 파일이 있으면 알려 줘요. 파일은 건드리지 않아요."
         case .macRestart: return "폰 Syncthing은 폰 앱이 다시 켜요. 그 뒤에도 연결이 안 되면 맥 쪽을 재시작해요 (2시간에 한 번까지)."
         case .nDone: return "자동 사이클로 정리할 때는 '하루 사이클 요약'이 켜져 있으면 그것 하나만 보내요."
         default: return nil
@@ -68,6 +74,29 @@ enum PipeOpt: String, CaseIterable, Identifiable {
     static let checks: [PipeOpt] = [.verify, .retry]
     static let syncthingOpts: [PipeOpt] = [.syncthing, .keep7, .macRestart]
     static let notifications: [PipeOpt] = [.nDone, .nError, .nCleared, .nSummary, .nMissing, .nSyncStall, .nBackupStall, .nUpdate]
+    static let phoneOpts: [PipeOpt] = [.phoneInfo, .bigWarn]
+
+    /// 기본값: 큰 파일 경고만 끔
+    var defaultOn: Bool { self != .bigWarn }
+}
+
+// MARK: - 폰 상태, 큰 파일
+
+struct PhoneStatus {
+    var time: Date
+    var free: Int64
+    var total: Int64
+    var media: Int
+    var mediaBytes: Int64
+    var tmpBytes: Int64
+    var lastResult: String
+    var syncMsg: String
+    var version: String
+}
+
+struct BigFile: Sendable {
+    var name: String
+    var size: Int64
 }
 
 // MARK: - 하루 사이클: 이동 → 픽셀 전송 → 백업·공간 확보 → 구글포토 정리
@@ -113,6 +142,9 @@ final class Pipeline: ObservableObject {
     @Published private(set) var keepNote = ""
     @Published private(set) var organizing = false
     @Published private(set) var macNote = ""
+    @Published private(set) var phone: PhoneStatus?
+    @Published private(set) var bigFiles: [BigFile] = []
+    private var lastBigScan = Date.distantPast
 
     private let d = UserDefaults.standard
     private var loop: Task<Void, Never>?
@@ -133,7 +165,7 @@ final class Pipeline: ObservableObject {
 
     init() {
         var f: [String: Bool] = [:]
-        for o in PipeOpt.allCases { f[o.rawValue] = d.object(forKey: "pl." + o.rawValue) as? Bool ?? true }
+        for o in PipeOpt.allCases { f[o.rawValue] = d.object(forKey: "pl." + o.rawValue) as? Bool ?? o.defaultOn }
         flags = f
         if let data = try? Data(contentsOf: Self.file), let s = try? JSONDecoder().decode(Saved.self, from: data) {
             current = s.current
@@ -141,7 +173,7 @@ final class Pipeline: ObservableObject {
         }
     }
 
-    func on(_ o: PipeOpt) -> Bool { flags[o.rawValue] ?? true }
+    func on(_ o: PipeOpt) -> Bool { flags[o.rawValue] ?? o.defaultOn }
 
     func set(_ o: PipeOpt, _ v: Bool) {
         flags[o.rawValue] = v
@@ -230,6 +262,7 @@ final class Pipeline: ObservableObject {
 
     private func tick() async {
         await maintenance()
+        await refreshPhone()
         guard var c = current, c.finishedAt == nil else { return }
         let now = Date()
 
@@ -485,9 +518,90 @@ final class Pipeline: ObservableObject {
         return Mark(time: Date(timeIntervalSince1970: t / 1000), freed: freed)
     }
 
+    // MARK: 폰 상태 (.tl-phone.json), 큰 파일 경고
+
+    nonisolated static func readPhone(dir: String) -> PhoneStatus? {
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(".tl-phone.json")
+        guard let data = try? Data(contentsOf: url),
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let t = (o["time"] as? NSNumber)?.doubleValue else { return nil }
+        func i64(_ k: String) -> Int64 { (o[k] as? NSNumber)?.int64Value ?? 0 }
+        return PhoneStatus(time: Date(timeIntervalSince1970: t / 1000), free: i64("free"), total: i64("total"),
+                           media: Int(i64("media")), mediaBytes: i64("mediaBytes"), tmpBytes: i64("tmpBytes"),
+                           lastResult: o["lastResult"] as? String ?? "", syncMsg: o["syncMsg"] as? String ?? "",
+                           version: o["version"] as? String ?? "")
+    }
+
+    private func refreshPhone() async {
+        let dir = current?.dir ?? AppState.shared.moveDir
+        phone = Self.readPhone(dir: dir)
+        guard on(.bigWarn), let ph = phone, Date().timeIntervalSince(ph.time) < 6 * 3600 else {
+            if !bigFiles.isEmpty { bigFiles = [] }
+            return
+        }
+        guard Date().timeIntervalSince(lastBigScan) >= 300 else { return }
+        lastBigScan = Date()
+        let free = ph.free
+        var found: [BigFile]
+        // 픽셀이 아직 못 받은 파일 목록 (Syncthing). 안 되면 이동 폴더 전체로 판단.
+        switch await SyncthingAPI.shared.remoteNeed(folderPath: dir) {
+        case .success(let need):
+            found = need.filter { $0.size > free }
+        case .failure:
+            found = await Task.detached(priority: .utility) { () -> [BigFile] in
+                let fm = FileManager.default
+                guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
+                var out: [BigFile] = []
+                for n in names where !n.hasPrefix(".") {
+                    guard let a = try? fm.attributesOfItem(atPath: dir + "/" + n),
+                          (a[.type] as? FileAttributeType) == .typeRegular,
+                          let s = (a[.size] as? NSNumber)?.int64Value, s > free else { continue }
+                    out.append(BigFile(name: n, size: s))
+                }
+                return out
+            }.value
+        }
+        found.sort { $0.size > $1.size }
+        bigFiles = found
+        let key = found.map { $0.name }.sorted().joined(separator: "|")
+        if !found.isEmpty, key != d.string(forKey: "pl.bigNotified") {
+            d.set(key, forKey: "pl.bigNotified")
+            let list = Self.bigList(found)
+            log("폰에 안 들어가는 큰 파일 \(found.count)개: " + list)
+            Notifier.send("폰에 안 들어가는 큰 파일",
+                          "\(found.count)개 · \(list) — 픽셀 남은 공간 " + String(format: "%.1fGB", Double(free) / 1e9) + "보다 커서 동기화가 멈춰요")
+        }
+    }
+
+    private static func bigList(_ fs: [BigFile]) -> String {
+        fs.prefix(3).map { $0.name + String(format: " (%.1fGB)", Double($0.size) / 1e9) }.joined(separator: ", ")
+            + (fs.count > 3 ? " 외 \(fs.count - 3)개" : "")
+    }
+
+    private var phoneLines: [String] {
+        guard on(.phoneInfo) else { return [] }
+        guard let p = phone else { return ["픽셀 상태: 아직 없음 (폰 앱에서 '폰 상태 보내기'와 보낼 폴더를 켜 주세요)"] }
+        let age = Date().timeIntervalSince(p.time)
+        let ago = age < 120 ? "방금" : (age < 3600 ? "\(Int(age / 60))분 전" : String(format: "%.1f시간 전", age / 3600))
+        var s = String(format: "픽셀: 남은 공간 %.1fGB / %.0fGB", Double(p.free) / 1e9, Double(p.total) / 1e9) + " · " + ago
+        if p.media > 0 { s += String(format: " · 폰에 남은 사진·영상 %d개(%.1fGB)", p.media, Double(p.mediaBytes) / 1e9) }
+        if p.tmpBytes > 0 { s += String(format: " · 받는 중 %.1fGB", Double(p.tmpBytes) / 1e9) }
+        var out = [s]
+        if age > 2 * 3600 { out.append("⚠️ 픽셀 소식이 \(Int(age / 3600))시간째 없어요 · 폰 Syncthing이 멈췄을 수 있어요") }
+        if !p.lastResult.isEmpty { out.append("   폰 최근: " + p.lastResult) }
+        return out
+    }
+
+    private var bigLines: [String] {
+        guard on(.bigWarn), !bigFiles.isEmpty else { return [] }
+        return ["⚠️ 폰에 안 들어가는 큰 파일 \(bigFiles.count)개: " + Self.bigList(bigFiles)]
+    }
+
     // MARK: 화면용 문구
 
-    var statusLines: [String] {
+    var statusLines: [String] { cycleLines + phoneLines + bigLines }
+
+    private var cycleLines: [String] {
         let f = DateFormatter()
         f.dateFormat = "M/d HH:mm"
         guard let c = current else {
@@ -656,6 +770,28 @@ final class SyncthingAPI: NSObject, URLSessionDelegate, @unchecked Sendable {
         }
     }
 
+    /// 픽셀이 아직 못 받은 파일 (이름·크기)
+    func remoteNeed(folderPath: String) async -> Result<[BigFile], Error> {
+        do {
+            let c = try loadConf(folderPath: folderPath)
+            let me = json(try await call(c, "GET", "/rest/system/status"))["myID"] as? String ?? ""
+            guard let dev = c.devices.first(where: { $0 != me }) else { throw SimpleError("공유된 기기가 없어요") }
+            let o = json(try await call(c, "GET", "/rest/db/remoteneed",
+                                        query: [URLQueryItem(name: "folder", value: c.folderID),
+                                                URLQueryItem(name: "device", value: dev),
+                                                URLQueryItem(name: "page", value: "1"),
+                                                URLQueryItem(name: "perpage", value: "5000")]))
+            let files = o["files"] as? [[String: Any]] ?? []
+            let out: [BigFile] = files.compactMap { f in
+                guard let n = f["name"] as? String else { return nil }
+                return BigFile(name: n, size: (f["size"] as? NSNumber)?.int64Value ?? 0)
+            }
+            return .success(out)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     /// 맥 Syncthing 재시작
     func restart(folderPath: String) async -> Result<Void, Error> {
         do {
@@ -732,6 +868,7 @@ struct AutomationSettings: View {
                 }
                 if !p.macNote.isEmpty { Text(p.macNote).font(.caption).foregroundStyle(.secondary) }
             }
+            Section("픽셀 상태") { rows(PipeOpt.phoneOpts) }
             Section("업데이트") { rows([.autoUpdate]) }
             Section("알림") { rows(PipeOpt.notifications) }
         }
