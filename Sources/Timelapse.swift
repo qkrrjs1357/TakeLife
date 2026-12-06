@@ -208,7 +208,7 @@ final class TimelapseManager: ObservableObject {
     private var autoLoop: Task<Void, Never>?
 
     init() {
-        d.register(defaults: ["tl.source": Source.output.rawValue, "tl.fps": 24, "tl.maxWidth": 1920, "tl.autoDaily": false])
+        d.register(defaults: ["tl.source": Source.output.rawValue, "tl.fps": 24, "tl.maxWidth": 1920, "tl.autoDaily": true, "tl.moveAfterDaily": true])
         source = Source(rawValue: d.string(forKey: "tl.source") ?? "") ?? .output
         customDir = d.string(forKey: "tl.customDir") ?? NSHomeDirectory() + "/Pictures"
         fps = max(0.1, d.double(forKey: "tl.fps"))
@@ -216,7 +216,7 @@ final class TimelapseManager: ObservableObject {
         maxWidth = d.integer(forKey: "tl.maxWidth")
         autoDaily = d.bool(forKey: "tl.autoDaily")
         moveAfterDaily = d.bool(forKey: "tl.moveAfterDaily")
-        keepYesterday = d.object(forKey: "tl.keepYesterday") as? Bool ?? true
+        keepYesterday = d.object(forKey: "tl.keepYesterday") as? Bool ?? false
     }
 
     var sourceDir: String {

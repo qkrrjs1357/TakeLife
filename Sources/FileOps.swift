@@ -117,6 +117,7 @@ enum FileOps {
     struct MoveResult {
         var moved = 0
         var failed = 0
+        var names: [String] = []
         var firstError: String?
     }
 
@@ -149,6 +150,7 @@ enum FileOps {
             do {
                 try fm.moveItem(at: file, to: target)
                 r.moved += 1
+                r.names.append(target.lastPathComponent)
             } catch {
                 r.failed += 1
                 if r.firstError == nil { r.firstError = error.localizedDescription }

@@ -374,9 +374,10 @@ struct SettingsView: View {
         TabView {
             WebcamSettings().tabItem { Label("웹캠", systemImage: "camera") }
             GeneralSettings().tabItem { Label("일반", systemImage: "gearshape") }
+            AutomationSettings().tabItem { Label("자동화", systemImage: "arrow.triangle.2.circlepath") }
             UpdateSettings().tabItem { Label("업데이트", systemImage: "arrow.down.circle") }
         }
-        .frame(width: 480, height: 330)
+        .frame(width: 520, height: 520)
     }
 }
 

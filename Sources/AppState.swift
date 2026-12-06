@@ -282,6 +282,7 @@ final class AppState: ObservableObject {
         let result = await Task.detached(priority: .utility) { FileOps.moveImages(from: src, to: dst, before: before) }.value
         switch result {
         case .success(let r):
+            Pipeline.shared.recordMove(names: r.names, dir: dst)
             var msg = "이동 완료: \(r.moved)개"
             if r.failed > 0 { msg += ", 실패 \(r.failed)개 (\(r.firstError ?? ""))" }
             log(msg)

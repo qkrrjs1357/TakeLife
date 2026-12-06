@@ -1,7 +1,7 @@
 // TL 정리 core — runs inside photos.google.com. Shared by the Chrome extension and the background runner.
 const runTL = async () => {
   'use strict';
-  const VERSION = '2.1.1';
+  const VERSION = '2.1.2';
   const RUNNER = !!window.__tlRunnerMode; // true when driven by the background runner (no buttons, report status)
   const LIMIT = 20000; // Google Photos album limit
   const BATCH = 500;            // Google Photos selects at most 500 at a time
@@ -545,7 +545,8 @@ const runTL = async () => {
     clearState();
     const albums = [...new Set(state.batches.map(b => b.album))];
     say('✅ 완료! ' + (state.what || ('TakeLife 사진 ' + state.found.length + '장')) + '을 ' + albums.join(', ') + ' 앨범에 넣고 보관했어요.');
-    setStatus({ state: 'done', what: state.what || '', albums, count: state.found.length });
+    setStatus({ state: 'done', what: state.what || '', albums, count: state.found.length,
+      photos: state.found.filter(f => f.cat === 'photo').length, videos: state.found.filter(f => f.cat === 'video').length });
     window.__tlRunning = false;
     stopped = false;
     if (RUNNER) return;
