@@ -218,14 +218,20 @@ private struct MoveSection: View {
             Button {
                 Task { await state.moveNow() }
             } label: {
-                Label("지금 이동하기", systemImage: "arrow.right.circle.fill")
+                Label("전부 이동", systemImage: "arrow.right.circle.fill")
             }
             .buttonStyle(.borderedProminent)
             .disabled(state.isMoving)
+            .help("저장 폴더의 촬영 사진·영상을 전부 위 폴더로 옮김")
+            Button {
+                Task { await state.moveBeforeToday() }
+            } label: {
+                Label("오늘 것 빼고 이동", systemImage: "calendar.badge.minus")
+            }
+            .disabled(state.isMoving)
+            .help("오늘 날짜 사진·영상은 남기고, 이전 날짜 것만 전부 위 폴더로 옮김")
             if state.isMoving { ProgressView().controlSize(.small) }
             Spacer()
-            Text("촬영 이미지를 전부 위 폴더로 옮김")
-                .font(.caption).foregroundStyle(.secondary)
         }
         HStack(spacing: 4) {
             Text("저장 폴더가")
