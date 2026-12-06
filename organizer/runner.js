@@ -21,7 +21,9 @@ fs.mkdirSync(LOGS, { recursive: true });
 const stamp = () => new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' });
 const log = (...a) => console.log(stamp(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const notify = (title, msg) => new Promise((r) => {
+// TakeLife passes TL_NOTIFY=0 and shows its own notifications (each one can be turned off in its settings)
+const NOTIFY = process.env.TL_NOTIFY !== '0';
+const notify = (title, msg) => !NOTIFY ? Promise.resolve() : new Promise((r) => {
   const esc = (x) => JSON.stringify(String(x));
   execFile('/usr/bin/osascript', ['-e', `display notification ${esc(msg)} with title ${esc(title)}`], () => r());
 });
@@ -106,10 +108,11 @@ async function main() {
       const st = s.status && s.status.state;
       if (st === 'done') {
         log('done:', s.status.what, '->', (s.status.albums || []).join(', '));
+        log('result: ' + JSON.stringify({ state: 'done', photos: s.status.photos || 0, videos: s.status.videos || 0, albums: s.status.albums || [] }));
         await notify('TL 정리 완료', `${s.status.what}을 ${(s.status.albums || []).join(', ')} 앨범에 넣고 보관했어요.`);
         break;
       }
-      if (st === 'nothing') { log('nothing to do'); break; }
+      if (st === 'nothing') { log('nothing to do'); log('result: ' + JSON.stringify({ state: 'nothing', photos: 0, videos: 0, albums: [] })); break; }
       if (st === 'fail') {
         log('failed:', s.status.msg); await shot(page, 'fail-' + Date.now());
         const dbg = await page.evaluate(() => window.__tlDebug || null).catch(() => null);
